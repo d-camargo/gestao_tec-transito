@@ -1,6 +1,6 @@
 streamlit>=1.33
 pandas>=2.0
-xlrd==2.0.1
+xlrd>=2.0.2
 matplotlib>=3.7
 seaborn>=0.13
 reportlab>=4.0
