@@ -1,17 +1,24 @@
-"""Testes de estilo do cabeçalho das tabelas do relatório PDF (Passo 2).
+"""Testes de estilo do cabeçalho das tabelas dos relatórios PDF (turma e aluno).
 
-Intercepta `Table.setStyle` via `monkeypatch` para inspecionar os comandos
-aplicados a cada tabela gerada nos cenários de 1 bimestre e 3 bimestres.
+Intercepta `Table.setStyle` via `monkeypatch` para inspecionar os comandos e células
+aplicados a cada tabela gerada nos relatórios da turma e do aluno (1 e 3 bimestres).
 
 Verifica:
 (a) Todo comando BACKGROUND na linha 0 inteira ((0, 0) -> (-1, 0)) usa COR_CABECALHO_TABELA.
 (b) Toda tabela com esse BACKGROUND tem também TEXTCOLOR na linha 0 igual a COR_TEXTO_CABECALHO_TABELA.
-(c) Cada cenário registra pelo menos uma tabela com cabeçalho, e o de 3 bimestres registra
-    mais tabelas com cabeçalho que o de 1 bimestre.
+(c) Em toda tabela com cabeçalho, toda célula Paragraph da linha 0 tem style.textColor igual
+    a COR_TEXTO_CABECALHO_TABELA.
+(d) Cada cenário registra pelo menos uma tabela com cabeçalho (turma e aluno), e no da turma
+    o de 3 bimestres registra mais tabelas com cabeçalho que o de 1 bimestre.
 """
 
-from reportlab.platypus import Table, TableStyle
+from reportlab.platypus import Paragraph, Table, TableStyle
 
+from core.relatorio_aluno import (
+    comparar_aluno_turma,
+    criar_relatorio_aluno_pdf,
+    evolucao_aluno_turma,
+)
 from core.relatorios import (
     COR_CABECALHO_TABELA,
     COR_TEXTO_CABECALHO_TABELA,
@@ -21,6 +28,10 @@ from core.relatorios import (
     gerar_todos_graficos,
 )
 from tests.test_pdf_ponta_a_ponta import _turma
+from tests.test_relatorio_aluno import (
+    _turma_sintetica,
+    _turma_sintetica_tres_bimestres,
+)
 
 
 def _gerar_pdf_um_bimestre():
@@ -50,14 +61,32 @@ def _gerar_pdf_tres_bimestres():
     )
 
 
+def _gerar_pdf_aluno_um_bimestre():
+    """Gera o relatório individual do aluno em 1 bimestre com faltas."""
+    df_notas, df_faltas, disc_dict, meta = _turma_sintetica(1)
+    estat = calcular_estatisticas(df_notas, disc_dict, df_faltas=df_faltas, metadados=meta)
+    comp = comparar_aluno_turma(df_notas, df_faltas, disc_dict, estat, '2026001')
+    return criar_relatorio_aluno_pdf('Trânsito', comp, estat)
+
+
+def _gerar_pdf_aluno_tres_bimestres():
+    """Gera o relatório individual do aluno em 3 bimestres com faltas."""
+    grupo = _turma_sintetica_tres_bimestres(com_faltas=True)
+    df_notas, df_faltas, disc_dict, meta = grupo[-1]
+    estat = calcular_estatisticas(df_notas, disc_dict, df_faltas=df_faltas, metadados=meta)
+    comp = comparar_aluno_turma(df_notas, df_faltas, disc_dict, estat, '2026001')
+    evo = evolucao_aluno_turma(grupo, '2026001')
+    return criar_relatorio_aluno_pdf('Trânsito', comp, estat, evolucao=evo)
+
+
 def _verificar_comandos_tabelas(lista_comandos_tabelas):
-    """Valida as asserções (a) e (b) sobre os comandos de estilo das tabelas interceptadas.
+    """Valida asserções sobre os comandos de estilo e cor de texto das células da linha 0.
 
     Retorna o número de tabelas que possuem cabeçalho padronizado.
     """
     total_com_cabecalho = 0
 
-    for cmds in lista_comandos_tabelas:
+    for cmds, linha_0 in lista_comandos_tabelas:
         bg_cabecalho_cmds = [
             c for c in cmds
             if c[0] == 'BACKGROUND' and c[1] == (0, 0) and c[2] == (-1, 0)
@@ -82,6 +111,14 @@ def _verificar_comandos_tabelas(lista_comandos_tabelas):
                 f"na linha 0. Comandos TEXTCOLOR encontrados: {tc_cabecalho_cmds}"
             )
 
+            # (c) Toda célula Paragraph da linha 0 tem style.textColor == COR_TEXTO_CABECALHO_TABELA
+            for celula in linha_0:
+                if isinstance(celula, Paragraph):
+                    assert celula.style.textColor == COR_TEXTO_CABECALHO_TABELA, (
+                        f"Célula Paragraph com texto '{celula.text}' na linha 0 tem "
+                        f"textColor={celula.style.textColor}, esperado {COR_TEXTO_CABECALHO_TABELA}"
+                    )
+
     return total_com_cabecalho
 
 
@@ -97,7 +134,7 @@ def test_cabecalho_tabelas_um_e_tres_bimestres(monkeypatch):
             cmds = TableStyle(tblstyle).getCommands()
         else:
             cmds = []
-        comandos_interceptados.append(list(cmds))
+        comandos_interceptados.append((list(cmds), self._cellvalues[0]))
         return original_set_style(self, tblstyle)
 
     monkeypatch.setattr(Table, 'setStyle', fake_set_style)
@@ -114,7 +151,7 @@ def test_cabecalho_tabelas_um_e_tres_bimestres(monkeypatch):
     tabelas_3_bim = list(comandos_interceptados)
     qtd_cabecalhos_3 = _verificar_comandos_tabelas(tabelas_3_bim)
 
-    # (c) Cada cenário registra pelo menos uma tabela com cabeçalho,
+    # (d) Cada cenário registra pelo menos uma tabela com cabeçalho,
     # e o de 3 bimestres mais que o de 1 (as 5.x só existem nele)
     assert qtd_cabecalhos_1 >= 1, (
         f"Cenário de 1 bimestre não registrou nenhuma tabela com cabeçalho (total={qtd_cabecalhos_1})"
@@ -125,4 +162,42 @@ def test_cabecalho_tabelas_um_e_tres_bimestres(monkeypatch):
     assert qtd_cabecalhos_3 > qtd_cabecalhos_1, (
         f"Cenário de 3 bimestres ({qtd_cabecalhos_3}) deveria registrar mais tabelas com cabeçalho "
         f"do que o cenário de 1 bimestre ({qtd_cabecalhos_1})"
+    )
+
+
+def test_cabecalho_tabelas_relatorio_aluno(monkeypatch):
+    """Intercepta Table.setStyle para verificar as cores do cabeçalho no relatório do aluno."""
+    comandos_interceptados = []
+    original_set_style = Table.setStyle
+
+    def fake_set_style(self, tblstyle):
+        if isinstance(tblstyle, TableStyle):
+            cmds = tblstyle.getCommands()
+        elif isinstance(tblstyle, (list, tuple)):
+            cmds = TableStyle(tblstyle).getCommands()
+        else:
+            cmds = []
+        comandos_interceptados.append((list(cmds), self._cellvalues[0]))
+        return original_set_style(self, tblstyle)
+
+    monkeypatch.setattr(Table, 'setStyle', fake_set_style)
+
+    # Cenário 1: 1 bimestre com faltas
+    comandos_interceptados.clear()
+    _gerar_pdf_aluno_um_bimestre()
+    tabelas_1_bim = list(comandos_interceptados)
+    qtd_cabecalhos_1 = _verificar_comandos_tabelas(tabelas_1_bim)
+
+    # Cenário 2: 3 bimestres com faltas
+    comandos_interceptados.clear()
+    _gerar_pdf_aluno_tres_bimestres()
+    tabelas_3_bim = list(comandos_interceptados)
+    qtd_cabecalhos_3 = _verificar_comandos_tabelas(tabelas_3_bim)
+
+    # Exige >= 1 tabela com cabeçalho por cenário
+    assert qtd_cabecalhos_1 >= 1, (
+        f"Relatório do aluno em 1 bimestre não registrou nenhuma tabela com cabeçalho (total={qtd_cabecalhos_1})"
+    )
+    assert qtd_cabecalhos_3 >= 1, (
+        f"Relatório do aluno em 3 bimestres não registrou nenhuma tabela com cabeçalho (total={qtd_cabecalhos_3})"
     )

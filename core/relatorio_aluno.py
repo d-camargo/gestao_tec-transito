@@ -40,6 +40,7 @@ from core.relatorios import (
     _fig_para_imagem,
     calcular_estatisticas,
     get_simplified_name,
+    legenda_tabela,
 )
 
 QUADRANTES = {
@@ -1080,6 +1081,12 @@ def criar_relatorio_aluno_pdf(
 
     story = []
 
+    contadores = {'tabela': 0}
+
+    def legenda(titulo):
+        contadores['tabela'] += 1
+        return legenda_tabela(contadores['tabela'], titulo)
+
     # 1. Capa enxuta / cabeçalho de texto
     story.append(Paragraph("RELATÓRIO INDIVIDUAL — ALUNO × TURMA", style_titulo))
 
@@ -1181,6 +1188,7 @@ def criar_relatorio_aluno_pdf(
         ('TOPPADDING', (0, 0), (-1, -1), 4),
         ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
     ]))
+    story.append(legenda("Resumo do desempenho do aluno"))
     story.append(tabela_resumo)
     story.append(Spacer(1, 0.25 * cm))
 
@@ -1262,6 +1270,7 @@ def criar_relatorio_aluno_pdf(
             ('TOPPADDING', (0, 0), (-1, -1), 3),
             ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
         ]))
+        story.append(legenda("Desempenho por disciplina — aluno × turma"))
         story.append(tabela_disc)
 
         if any(str(row['disciplina']).endswith(' *') for _, row in df_disc.iterrows()):
@@ -1369,6 +1378,7 @@ def criar_relatorio_aluno_pdf(
         bloco_cab_stem = [
             Paragraph("Matemática, Física e Química", style_h2),
             Spacer(1, 0.15 * cm),
+            legenda("Matemática, Física e Química — aluno × turma"),
             tabela_stem,
         ]
         if not tem_faltas_stem:
@@ -1438,6 +1448,7 @@ def criar_relatorio_aluno_pdf(
         itens_evo = [
             Paragraph("Evolução ao Longo dos Bimestres", style_h2),
             Spacer(1, 0.15 * cm),
+            legenda("Evolução ao longo dos bimestres"),
             tabela_evo,
         ]
         if fig_evo is not None:

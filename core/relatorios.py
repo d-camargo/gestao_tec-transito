@@ -51,6 +51,25 @@ MAX_PONTOS_BIMESTRE = {1: 20, 2: 30, 3: 20, 4: 30}
 PERCENTUAL_APROVACAO = 0.60  # 60% dos pontos do bimestre
 COR_CABECALHO_TABELA = colors.HexColor('#002060')
 COR_TEXTO_CABECALHO_TABELA = colors.white
+ESTILO_LEGENDA_TABELA = ParagraphStyle(
+    name='LegendaTabela',
+    fontName='Times-Roman',
+    fontSize=10,
+    leading=12,
+    textColor=COR_CABECALHO_TABELA,
+    alignment=TA_LEFT,
+    spaceBefore=6,
+    spaceAfter=3,
+    keepWithNext=1,
+)
+
+
+def legenda_tabela(numero: int, titulo: str) -> Paragraph:
+    """Gera um Paragraph formatado como legenda superior de tabela (convenção ABNT).
+
+    Formato: <b>Tabela {numero}</b> – {titulo} (com travessão en-dash U+2013).
+    """
+    return Paragraph(f"<b>Tabela {numero}</b> – {titulo}", ESTILO_LEGENDA_TABELA)
 
 
 def _limiar_aprovacao(metadados):
@@ -1674,7 +1693,7 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
     # Numeração automática de capítulos/seções (item: sumário efetivo) e quebras
     # de página que não deixam "fantasmas" — qualquer Spacer pendurado antes da
     # quebra é descartado para não gerar páginas em branco.
-    contadores = {'cap': 0, 'sub': 0}
+    contadores = {'cap': 0, 'sub': 0, 'tabela': 0}
 
     def h1(texto):
         contadores['cap'] += 1
@@ -1685,6 +1704,10 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
         contadores['sub'] += 1
         story.append(Paragraph(
             f"{contadores['cap']}.{contadores['sub']} {texto}", style_h2))
+
+    def legenda(titulo):
+        contadores['tabela'] += 1
+        story.append(legenda_tabela(contadores['tabela'], titulo))
 
     def quebra_pagina():
         while story and isinstance(story[-1], Spacer):
@@ -1862,6 +1885,7 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
         ('TOPPADDING', (0, 0), (-1, -1), 4),
         ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
     ]))
+    legenda("Glossário dos termos do relatório")
     story.append(tabela_gloss)
     quebra_pagina()
 
@@ -1900,6 +1924,7 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
         ('FONTNAME', (0, 0), (-1, -1), 'Times-Roman'),
     ]))
+    legenda("Indicadores gerais da turma")
     story.append(tabela_geral)
     story.append(Spacer(1, 1 * cm))
 
@@ -1942,6 +1967,7 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
             ('TOPPADDING', (0, 0), (-1, -1), 2),
             ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
         ]))
+        legenda("Desempenho e frequência por aluno")
         story.append(tabela_pais)
 
         if legenda_disc:
@@ -2014,6 +2040,7 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
             ('TOPPADDING', (0, 0), (-1, -1), 4),
             ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
         ]))
+        legenda("Alunos com média abaixo do limiar")
         story.append(tabela_abaixo)
         story.append(Spacer(1, 0.2 * cm))
         n_abaixo = estatisticas.get('n_abaixo_limiar', len(abaixo_limiar))
@@ -2070,6 +2097,7 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
                 ('TOPPADDING', (0, 0), (-1, -1), 4),
                 ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
             ]))
+            legenda("Alunos com faltas acima da média")
             story.append(tabela_falt)
             story.append(Spacer(1, 0.2 * cm))
             story.append(Paragraph(
@@ -2133,6 +2161,7 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
                 ('TOPPADDING', (0, 0), (-1, -1), 4),
                 ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
             ]))
+            legenda("Resumo de faltas por disciplina")
             story.append(tabela_falt_disc)
             story.append(Spacer(1, 0.8 * cm))
 
@@ -2171,6 +2200,7 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
         ('TOPPADDING', (0, 0), (-1, -1), 4),
         ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
     ]))
+    legenda("Resumo estatístico por disciplina")
     story.append(tabela_summary)
 
     # Nota(s) de rodapé (disciplinas com suspeita de lançamento incompleto) —
@@ -2247,6 +2277,7 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
             ('TOPPADDING', (0, 0), (-1, -1), 4),
             ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
         ]))
+        legenda("Disciplinas sem notas lançadas")
         story.append(tabela_sem)
         story.append(Spacer(1, 0.8 * cm))
 
@@ -2276,6 +2307,7 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
                 ('FONTNAME', (0, 1), (-1, -1), 'Times-Roman'),
                 ('FONTSIZE', (0, 0), (-1, -1), 8),
             ]))
+            legenda("Matemática, Física e Química")
             story.append(tabela_stem)
             story.append(Spacer(1, 0.5 * cm))
         for chave in ('stem_boxplot', 'stem_faixas', 'stem_sobreposicao', 'stem_media_comparativa'):
@@ -2328,7 +2360,7 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
             style_celula_centro = ParagraphStyle(
                 name='CelulaCentroMultibimestreAnual', parent=style_celula, alignment=TA_CENTER)
 
-            headers_anual = [Paragraph(f"<b>{col}</b>", style_celula_b) for col in df_anual.columns]
+            headers_anual = [Paragraph(f"<b>{col}</b>", style_cab_branco) for col in df_anual.columns]
             dados_anual = [headers_anual]
             for _, row in df_anual.iterrows():
                 linha = [
@@ -2349,6 +2381,7 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
                 ('TOPPADDING', (0, 0), (-1, -1), 4),
                 ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
             ]))
+            legenda(f"Estimativa de média anual ({label_status})")
             story.append(tabela_anual)
             story.append(Spacer(1, 0.8 * cm))
 
@@ -2394,6 +2427,7 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
                 ('TOPPADDING', (0, 0), (-1, -1), 4),
                 ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
             ]))
+            legenda("IDA — Índice de Desempenho do Aluno")
             story.append(tabela_ida_multi)
             story.append(Spacer(1, 0.2 * cm))
             story.append(Paragraph(
@@ -2416,7 +2450,7 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
             style_celula_centro = ParagraphStyle(
                 name='CelulaCentroMultibimestreQueda', parent=style_celula, alignment=TA_CENTER)
 
-            headers_q = [Paragraph(f"<b>{col}</b>", style_celula_b) for col in df_q.columns]
+            headers_q = [Paragraph(f"<b>{col}</b>", style_cab_branco) for col in df_q.columns]
             dados_q = [headers_q]
             for _, row in df_q.iterrows():
                 linha = [
@@ -2437,6 +2471,7 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
                 ('TOPPADDING', (0, 0), (-1, -1), 4),
                 ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
             ]))
+            legenda("Alunos com maior queda de desempenho")
             story.append(tabela_q)
             story.append(Spacer(1, 0.8 * cm))
         else:
@@ -2503,6 +2538,7 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
                 ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
                 ('FONTSIZE', (0, 0), (-1, -1), 8),
             ]))
+            legenda("Probabilidade de reprovação")
             story.append(tabela_prob)
         else:
             story.append(Paragraph(
