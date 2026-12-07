@@ -13,7 +13,7 @@ coordenador do EPTNM — não só Trânsito/Estradas.
 
 1. O coordenador informa o **e-mail `@cefetmg.br`** (o serviço só envia para esse
    domínio — é assim que se garante o uso restrito a professores do CEFET).
-2. Envia os **Mapas de Turma** (`.xls`) de **um ou mais bimestres** (até 4 arquivos por curso, um para cada bimestre). O nome do curso, a turma e o bimestre de cada arquivo são lidos automaticamente de seus cabeçalhos.
+2. Envia os **Mapas de Turma** (`.xls`) de **um ou mais bimestres** (até 4 mapas bimestrais por curso, um para cada bimestre) e, opcionalmente, **1 mapa final do ano** (`Nota Anual (1+2+3+4B)`) **no mesmo campo** — o mapa final exige ao menos um mapa bimestral (não gera relatório sozinho). O nome do curso, a turma e a etapa de cada arquivo são lidos automaticamente de seus cabeçalhos.
 3. O app processa notas e faltas, calcula estatísticas (com o **limiar de
    aprovação ajustado ao bimestre** — 60% de 20 ou 30 pontos), gera gráficos,
    destaca os alunos com média **abaixo do limiar de aprovação parcial** e os
@@ -23,9 +23,13 @@ coordenador do EPTNM — não só Trânsito/Estradas.
    confirmação — nada de download nem dados expostos na página. Se configurado,
    o registro de uso é gravado de forma silenciosa no Google Sheets.
 
-> **Arquivos individuais**: o app só processa arquivos cujos cabeçalhos indicam um
-> bimestre individual (1º, 2º, 3º ou 4º Bimestre). Mapas agregados (contendo múltiplos bimestres em um único arquivo) são
-> rejeitados, mas você pode enviar até 4 arquivos individuais simultaneamente.
+> **Arquivos aceitos**: o app processa arquivos cujos cabeçalhos indicam um
+> bimestre individual (1º, 2º, 3º ou 4º Bimestre) — até 4 por envio — e, como
+> única exceção de mapa agregado, o **mapa final do ano** (`Nota Anual
+> (1+2+3+4B)`), aceito no mesmo campo desde que acompanhado de ao menos 1 mapa
+> bimestral da mesma turma (no máximo 1 mapa final por curso). Outros mapas
+> agregados (como combinações parciais de bimestres em um único arquivo)
+> continuam sendo recusados.
 
 ### Pontuação por bimestre (CEFET-MG)
 
@@ -61,11 +65,19 @@ Capa · Sumário
    5.2 IDA — Índice de Desempenho do Aluno
    5.3 Alunos com Maior Queda de Desempenho
    5.4 Probabilidade de Reprovação
-6. Análise e Comentários (IA)
+6. Resultado Final do Ano                  (só quando o mapa final é enviado)
+   6.1 Quadro Geral do Ano
+   6.2 Reprovações Diretas
+   6.3 Alunos com Possibilidade de Recuperação
+   6.4 Resultado por Disciplina
+   6.5 Resultado Final por Aluno
+7. Análise e Comentários (IA)
 ```
 
-Com **1 bimestre só**, a seção 5 (e suas subseções) simplesmente não entra no
-relatório — o resto da estrutura é idêntico.
+Com **1 bimestre só**, a seção de *Análise Multibimestral* não entra no
+relatório; sem o **mapa final**, o capítulo *Resultado Final do Ano* também não
+entra. Em ambos os casos, os capítulos seguintes são renumerados automaticamente
+e o resto da estrutura é idêntico.
 
 ### 2.1 — Tabela completa de desempenho por aluno (paisagem)
 
@@ -307,6 +319,71 @@ específico com a sua turma.
   **IDA** (Índice de Desempenho do Aluno) e a **Probabilidade de Reprovação** não
   entram no relatório individual. O documento mantém-se focado, enxuto e de
   leitura direta, próprio para reuniões pedagógicas e atendimentos individuais.
+
+## 📋 Resultado final do ano (mapa final)
+
+Quando o coordenador envia o **Mapa Final do SIGAA** (`Nota Anual (1+2+3+4B)`,
+escala de 0 a 100 pontos) no mesmo campo dos mapas bimestrais — acompanhado de
+ao menos 1 mapa bimestral da mesma turma (no máximo 4 bimestrais + 1 final por
+curso; no modo integrado **Trânsito + Estradas**, o mapa final precisa ser
+enviado em ambos os cursos) —, o relatório inclui o capítulo **Resultado Final
+do Ano** antes de *Análise e Comentários (IA)* (e acrescenta ao Glossário os
+termos *Nota Anual (NA)*, *Reprovação Direta* e *Possibilidade de Recuperação*).
+
+### Critérios e fontes normativas
+
+A classificação segue as Normas Acadêmicas da Educação Profissional Técnica de
+Nível Médio (EPTNM) do CEFET-MG — **Resolução CEPE-013/2022**:
+
+| Critério | Regra | Fonte normativa |
+|---|---|---|
+| **Aprovação direta** | `NA ≥ 60` (de 100 pontos) em todas as disciplinas avaliadas **e** frequência global ≥ 75% da carga horária total efetivamente ministrada na série/módulo | Resolução CEPE-013/2022, Art. 58 |
+| **Reprovação direta por infrequência** | Frequência global < 75% (`total_faltas > floor(0,25 × ch_anual)`; 75% exatos aprovam), sem direito à recuperação | Resolução CEPE-013/2022, Arts. 59 e 61, III |
+| **Reprovação direta por nota (piso global)** | `NA < 40` em mais de 2 disciplinas (3 ou mais); não existe nota mínima individual por disciplina | Resolução CEPE-013/2022, Art. 61, II |
+| **Reprovação direta por nota (teto de recuperação)** | `NA < 60` em mais de 4 disciplinas (5 ou mais) | Resolução CEPE-013/2022, Art. 61, I |
+| **Possibilidade de recuperação** | `NA < 60` em 1 a 4 disciplinas (com frequência global ≥ 75% e no máximo 2 disciplinas com `NA < 40`); todas as disciplinas com `NA < 60`, inclusive as com `NA < 40`, entram na recuperação | Resolução CEPE-013/2022, Art. 59, parágrafo único |
+
+### Regras de classificação por aluno (ordem de precedência)
+
+Cada estudante recebe exatamente uma situação final, avaliada na ordem abaixo
+(prevalece o **primeiro** critério que se aplicar):
+
+- **(a)** Carga horária anual (`ch_anual`) positiva informada **e**
+  `total_faltas > floor(0,25 × ch_anual)` (frequência global < 75%) →
+  **Reprovado por infrequência** (precede qualquer critério por nota);
+- **(b)** Mais de 2 disciplinas com `NA < 40` →
+  **Reprovado por nota (< 40 em mais de 2 disciplinas)** (precede o critério
+  de mais de 4 disciplinas abaixo de 60);
+- **(c)** Mais de 4 disciplinas com `NA < 60` →
+  **Reprovado por nota (< 60 em mais de 4 disciplinas)**;
+- **(d)** De 1 a 4 disciplinas com `NA < 60` → **Recuperação** (todas as
+  disciplinas com `NA < 60` entram na lista de recuperação, inclusive eventuais
+  disciplinas com `NA < 40`, pois não há piso individual por disciplina);
+- **(e)** Todas as disciplinas sem nota lançada (`NaN`) →
+  **Sem notas lançadas**;
+- **(f)** Caso contrário (ao menos uma nota lançada e nenhuma abaixo de 60) →
+  **Aprovado**.
+
+### Limitações conhecidas
+
+- **Carga horária anual não vem no mapa**: o Mapa de Turma exportado pelo SIGAA
+  (bimestral ou final) não informa a carga horária total efetivamente ministrada
+  na série/módulo. Para habilitar o critério **(a)**, o coordenador pode
+  informar a carga horária anual (em horas-aula) no campo opcional da interface;
+  quando ela não é fornecida (ou é ≤ 0), a frequência global não é avaliada e o
+  capítulo aplica apenas os critérios por nota.
+- **Tratamento de `NaN` (notas e faltas ausentes)**: células vazias (`NaN`) nas
+  notas representam disciplinas sem nota lançada e **não entram** nas contagens
+  de `NA < 60` nem de `NA < 40` (nem no cálculo da média final do aluno). Se
+  todas as disciplinas de um estudante estiverem sem nota, ele é classificado
+  como **Sem notas lançadas** (regra `(e)`); disciplinas sem nenhuma nota
+  aparecem com `—` na média e no percentual de aprovação. Já células vazias
+  (`NaN`) na tabela de faltas são tratadas como `0` na soma do total de faltas
+  do aluno.
+- **Caráter indicativo**: a classificação apoia a coordenação e **não substitui**
+  a deliberação do Conselho de Classe nem o registro oficial da Secretaria
+  Escolar no SIGAA (não contempla abonos de faltas, regime domiciliar,
+  aproveitamentos ou notas pendentes de lançamento).
 
 ## 🗂️ Estrutura do projeto
 

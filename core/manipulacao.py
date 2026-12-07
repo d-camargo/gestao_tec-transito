@@ -5,8 +5,9 @@ arquivo quanto objetos file-like (como os uploads do Streamlit), e devolvem
 DataFrames em memória em vez de gravar CSVs em disco.
 
 Também extrai metadados do cabeçalho do XLS (Curso, Etapa/Bimestre, Período
-Letivo, Turma) e valida que o arquivo cobre **um único bimestre**, condição
-necessária para que as estatísticas do relatório façam sentido.
+Letivo, Turma) e valida que o arquivo cobre **um único bimestre** (padrão) ou
+o **mapa final do ano** (``Nota Anual (1+2+3+4B)``) quando explicitamente
+habilitado (``aceitar_mapa_final=True``), recusando outros mapas agregados.
 """
 import re
 import unicodedata
@@ -22,6 +23,11 @@ from .disciplinas import (
 
 # Etapa esperada: exatamente "Xº Bimestre" (X em 1..4).
 _RE_BIMESTRE_UNICO = re.compile(r"^\s*([1-4])\s*[ºo°]\s*Bimestre\s*$", re.IGNORECASE)
+# Mapa final do ano: fechamento dos 4 bimestres ("Nota Anual (1+2+3+4B)").
+_RE_MAPA_FINAL = re.compile(
+    r"^\s*Nota\s+Anual\s*\(\s*1\s*\+\s*2\s*\+\s*3\s*\+\s*4\s*B\s*\)\s*$",
+    re.IGNORECASE,
+)
 
 
 class ArquivoInvalidoError(ValueError):
@@ -79,13 +85,14 @@ def _valor_apos_rotulo(df_bruto, rotulo, max_linha=10):
     return None
 
 
-def extrair_metadados(arquivo_xls):
+def extrair_metadados(arquivo_xls, aceitar_mapa_final=False):
     """Extrai metadados do cabeçalho do XLS (linhas 0–4 do mapa de turma).
 
-    Retorna dict com chaves: ``curso``, ``etapa``, ``bimestre_num`` (int 1..4),
-    ``periodo_letivo``, ``turma``. Levanta ``ArquivoInvalidoError`` se a etapa
-    não corresponder exatamente a um bimestre único (ex.: arquivos agregando
-    vários bimestres).
+    Retorna dict com chaves: ``curso``, ``etapa``, ``bimestre_num`` (int 1..4
+    ou ``None`` para mapa final), ``mapa_final`` (bool), ``periodo_letivo``,
+    ``turma``. Levanta ``ArquivoInvalidoError`` se a etapa não corresponder a
+    um bimestre único — ou ao mapa final ``Nota Anual (1+2+3+4B)`` quando
+    ``aceitar_mapa_final=True``.
     """
     if isinstance(arquivo_xls, pd.DataFrame):
         df_bruto = arquivo_xls
@@ -104,22 +111,38 @@ def extrair_metadados(arquivo_xls):
         )
 
     match = _RE_BIMESTRE_UNICO.match(etapa)
-    if not match:
-        raise ArquivoInvalidoError(
-            "Este relatório processa apenas **um bimestre por vez**, mas o "
-            f"arquivo cobre: \"{etapa}\". Exporte o Mapa de Turma do SIGAA "
-            "selecionando um único bimestre (1º, 2º, 3º ou 4º) e tente "
-            "novamente."
-        )
-    bimestre_num = int(match.group(1))
+    if match:
+        return {
+            'curso': curso,
+            'etapa': etapa,
+            'bimestre_num': int(match.group(1)),
+            'mapa_final': False,
+            'periodo_letivo': periodo,
+            'turma': turma,
+        }
 
-    return {
-        'curso': curso,
-        'etapa': etapa,
-        'bimestre_num': bimestre_num,
-        'periodo_letivo': periodo,
-        'turma': turma,
-    }
+    if _RE_MAPA_FINAL.match(etapa):
+        if aceitar_mapa_final:
+            return {
+                'curso': curso,
+                'etapa': etapa,
+                'bimestre_num': None,
+                'mapa_final': True,
+                'periodo_letivo': periodo,
+                'turma': turma,
+            }
+        raise ArquivoInvalidoError(
+            "Este é o **mapa final do ano** (Nota Anual). Ele é aceito junto "
+            "com os mapas bimestrais: envie-o no mesmo campo, com ao menos um "
+            "mapa de bimestre."
+        )
+
+    raise ArquivoInvalidoError(
+        "Este relatório processa apenas **um bimestre por vez**, mas o "
+        f"arquivo cobre: \"{etapa}\". Exporte o Mapa de Turma do SIGAA "
+        "selecionando um único bimestre (1º, 2º, 3º ou 4º) e tente "
+        "novamente."
+    )
 
 
 def extrair_legenda(arquivo_xls):
@@ -298,7 +321,7 @@ def _curso_amigavel(curso_bruto):
     return parte.title()
 
 
-def processar_curso_generico(arquivo_xls):
+def processar_curso_generico(arquivo_xls, aceitar_mapa_final=False):
     """Fluxo padrão (1 arquivo): extrai notas/faltas de qualquer mapa de turma.
 
     Serve para qualquer curso do EPTNM cujo mapa já contenha todas as
@@ -307,13 +330,89 @@ def processar_curso_generico(arquivo_xls):
     Retorna: (df_notas, df_faltas, disciplinas_dict, metadados)
     """
     df_bruto = _ler_xls_bruto(arquivo_xls)
-    metadados = extrair_metadados(df_bruto)
+    metadados = extrair_metadados(df_bruto, aceitar_mapa_final=aceitar_mapa_final)
     df_notas, df_faltas = extrair_dataframes(df_bruto)
     legenda = extrair_legenda(df_bruto)
     disciplinas_dict = disciplinas_dict_de_df(df_notas, legenda)
     metadados['curso_amigavel'] = _curso_amigavel(metadados.get('curso'))
     metadados['serie'] = detectar_serie(disciplinas_dict)
     return df_notas, df_faltas, disciplinas_dict, metadados
+
+
+def processar_mapa_final(arquivo_xls):
+    """Fluxo do mapa final (Nota Anual 1+2+3+4B): extrai notas anuais (0–100)
+    e faltas acumuladas no ano de um curso genérico.
+
+    Retorna: (df_notas, df_faltas, disciplinas_dict, metadados)
+    """
+    return processar_curso_generico(arquivo_xls, aceitar_mapa_final=True)
+
+
+def separar_mapa_final(lista_arquivos):
+    """Separa uma lista de arquivos XLS em ``(bimestrais, finais)`` na ordem
+    original.
+
+    Lê os metadados de cada arquivo com ``aceitar_mapa_final=True``, fazendo
+    ``seek(0)`` antes e depois da leitura quando o objeto suportar ``seek``.
+    """
+    bimestrais = []
+    finais = []
+    if not lista_arquivos:
+        return bimestrais, finais
+
+    for arq in lista_arquivos:
+        if hasattr(arq, 'seek'):
+            arq.seek(0)
+        try:
+            df_bruto = _ler_xls_bruto(arq)
+            meta = extrair_metadados(df_bruto, aceitar_mapa_final=True)
+        finally:
+            if hasattr(arq, 'seek'):
+                arq.seek(0)
+
+        if meta.get('mapa_final'):
+            finais.append(arq)
+        else:
+            bimestrais.append(arq)
+
+    return bimestrais, finais
+
+
+def _validar_mesma_turma(meta_referencia, metadados):
+    """Valida que dois mapas pertencem à mesma turma; caso contrário, levanta
+    ``ArquivoInvalidoError`` com mensagem amigável."""
+    turma_referencia = (meta_referencia.get('turma') or '').strip()
+    turma_atual = (metadados.get('turma') or '').strip()
+    if turma_atual != turma_referencia:
+        curso_ref = _curso_normalizado(meta_referencia)
+        curso_atual = _curso_normalizado(metadados)
+        eh_tt_est = (
+            ("transito" in curso_ref and "estradas" in curso_atual) or
+            ("estradas" in curso_ref and "transito" in curso_atual)
+        )
+        if eh_tt_est:
+            raise ArquivoInvalidoError(
+                f"Os arquivos enviados pertencem a turmas diferentes: "
+                f"\"{turma_referencia}\" e \"{turma_atual}\". "
+                "Marque a opção \"Curso integrado Trânsito + Estradas (1ª série)\" "
+                "e envie cada mapa no seu próprio campo."
+            )
+        raise ArquivoInvalidoError(
+            f"Os arquivos enviados pertencem a turmas diferentes: "
+            f"\"{turma_referencia}\" e \"{turma_atual}\". "
+            "Envie apenas arquivos da mesma turma."
+        )
+
+
+def validar_mapa_final(conjunto_final, conjuntos_bimestrais):
+    """Confere que a turma do mapa final é igual à do primeiro mapa bimestral.
+
+    Levanta ``ArquivoInvalidoError`` com a mesma redação de turmas diferentes
+    de ``_validar_conjunto_bimestres`` caso divirjam.
+    """
+    if not conjunto_final or not conjuntos_bimestrais:
+        return
+    _validar_mesma_turma(conjuntos_bimestrais[0][3], conjunto_final[3])
 
 
 def _validar_conjunto_bimestres(conjuntos):
@@ -324,31 +423,11 @@ def _validar_conjunto_bimestres(conjuntos):
         return
 
     # Usamos o primeiro conjunto como referência para a turma
-    turma_referencia = (conjuntos[0][3].get('turma') or '').strip()
     meta_referencia = conjuntos[0][3]
     bimestres_vistos = set()
 
     for _, _, _, metadados in conjuntos:
-        turma_atual = (metadados.get('turma') or '').strip()
-        if turma_atual != turma_referencia:
-            curso_ref = _curso_normalizado(meta_referencia)
-            curso_atual = _curso_normalizado(metadados)
-            eh_tt_est = (
-                ("transito" in curso_ref and "estradas" in curso_atual) or
-                ("estradas" in curso_ref and "transito" in curso_atual)
-            )
-            if eh_tt_est:
-                raise ArquivoInvalidoError(
-                    f"Os arquivos enviados pertencem a turmas diferentes: "
-                    f"\"{turma_referencia}\" e \"{turma_atual}\". "
-                    "Marque a opção \"Curso integrado Trânsito + Estradas (1ª série)\" "
-                    "e envie cada mapa no seu próprio campo."
-                )
-            raise ArquivoInvalidoError(
-                f"Os arquivos enviados pertencem a turmas diferentes: "
-                f"\"{turma_referencia}\" e \"{turma_atual}\". "
-                "Envie apenas arquivos da mesma turma."
-            )
+        _validar_mesma_turma(meta_referencia, metadados)
 
         bimestre = metadados.get('bimestre_num')
         if bimestre in bimestres_vistos:
@@ -474,7 +553,11 @@ def processar_multiplos_bimestres_transito_estradas(lista_arquivos_transito, lis
     return conjuntos_tt, conjuntos_est
 
 
-def processar_transito_estradas(arquivo_transito_xls, arquivo_estradas_xls):
+def processar_transito_estradas(
+    arquivo_transito_xls,
+    arquivo_estradas_xls,
+    aceitar_mapa_final=False,
+):
     """Fluxo especial 1ª série: processa **Trânsito + Estradas** juntos e
     devolve dois conjuntos independentes (TT e EST), prontos para virarem
     dois relatórios separados.
@@ -489,8 +572,8 @@ def processar_transito_estradas(arquivo_transito_xls, arquivo_estradas_xls):
     df_bruto_tt = _ler_xls_bruto(arquivo_transito_xls)
     df_bruto_est = _ler_xls_bruto(arquivo_estradas_xls)
 
-    meta_tt = extrair_metadados(df_bruto_tt)
-    meta_est = extrair_metadados(df_bruto_est)
+    meta_tt = extrair_metadados(df_bruto_tt, aceitar_mapa_final=aceitar_mapa_final)
+    meta_est = extrair_metadados(df_bruto_est, aceitar_mapa_final=aceitar_mapa_final)
 
     if meta_tt['bimestre_num'] != meta_est['bimestre_num']:
         raise ArquivoInvalidoError(

@@ -2,12 +2,14 @@
 
 App web (Streamlit) para coordenadores dos cursos técnicos de nível médio (EPTNM).
 O coordenador informa seu e-mail institucional, faz o upload do(s) Mapa(s) de
-Turma (.xls) — um arquivo por bimestre, de 1 a 4 no total — e recebe o
-relatório de acompanhamento acadêmico (PDF) por e-mail.
+Turma (.xls) — de 1 a 4 mapas bimestrais (um por bimestre) e, opcionalmente,
+o mapa final do ano (`Nota Anual (1+2+3+4B)`) — e recebe o relatório de
+acompanhamento acadêmico (PDF) por e-mail.
 
 Caso especial: o Curso integrado **Trânsito + Estradas (1ª série)** exige os
-mapas de Trânsito e de Estradas (também de 1 a 4 arquivos por lado, pareados
-por bimestre) e produz **2 PDFs**, um para cada curso.
+mapas de Trânsito e de Estradas (de 1 a 4 bimestrais por lado, pareados por
+bimestre, mais o mapa final opcional de ambos os lados) e produz **2 PDFs**,
+um para cada curso.
 """
 import os
 import re
@@ -17,14 +19,18 @@ import streamlit as st
 
 # Versão "humana" do app. Incremente ao publicar mudanças relevantes; o commit
 # do Git (mostrado ao lado) é o identificador exato do que está no ar.
-APP_VERSION = "2.2.1"
+APP_VERSION = "2.3.0"
 
 from core import relatorios
 from core.email_sender import DOMINIO_INSTITUCIONAL, email_valido, enviar_relatorio
 from core.manipulacao import (
     ArquivoInvalidoError,
+    processar_mapa_final,
     processar_multiplos_bimestres,
     processar_multiplos_bimestres_transito_estradas,
+    processar_transito_estradas,
+    separar_mapa_final,
+    validar_mapa_final,
 )
 from core.relatorio_aluno import (
     comparar_aluno_turma,
@@ -33,6 +39,7 @@ from core.relatorio_aluno import (
     evolucao_aluno_turma,
     listar_alunos,
 )
+from core.resultado_final import calcular_resultado_final
 from core.usage_tracker import registrar_uso
 
 st.set_page_config(
@@ -164,38 +171,173 @@ modo_curso = st.radio(
 )
 eh_transito_estradas = modo_curso == _MODO_INTEGRADO
 
+_MSG_FINAL_SEM_BIMESTRAL = (
+    "O **mapa final do ano** (Nota Anual) não gera relatório sozinho. "
+    "Envie-o no mesmo campo junto com ao menos um mapa bimestral "
+    "(1º, 2º, 3º ou 4º bimestre)."
+)
+
+
+def _separar_e_validar_campo(arquivos, rotulo_curso=""):
+    """Separa mapas bimestrais e mapa final de um campo de upload e aplica limites + D2."""
+    bimestrais, finais = separar_mapa_final(arquivos)
+    sufixo = f" de {rotulo_curso}" if rotulo_curso else ""
+    if len(finais) > 1:
+        raise ArquivoInvalidoError(
+            f"Envie no máximo 1 mapa final do ano (Nota Anual){sufixo}."
+        )
+    if len(bimestrais) > 4:
+        raise ArquivoInvalidoError(
+            f"Envie no máximo 4 mapas bimestrais{sufixo} (um por bimestre)."
+        )
+    if finais and not bimestrais:
+        raise ArquivoInvalidoError(_MSG_FINAL_SEM_BIMESTRAL)
+    return bimestrais, finais
+
+
+def _processar_arquivos_unico(arquivos):
+    """Separa, valida e processa os mapas do modo curso único."""
+    bimestrais, finais = _separar_e_validar_campo(arquivos)
+    conjuntos = processar_multiplos_bimestres(bimestrais)
+    conjuntos_validos = [c for c in conjuntos if not c[0].empty]
+
+    conjunto_final = None
+    if finais:
+        arq_final = finais[0]
+        if hasattr(arq_final, "seek"):
+            arq_final.seek(0)
+        conjunto_final = processar_mapa_final(arq_final)
+        validar_mapa_final(conjunto_final, conjuntos)
+        if conjunto_final[0].empty:
+            conjunto_final = None
+
+    return conjuntos_validos, conjunto_final
+
+
+def _processar_arquivos_integrado(arquivos_tt, arquivos_est):
+    """Separa, valida e processa os mapas do modo integrado Trânsito + Estradas."""
+    bimestrais_tt, finais_tt = _separar_e_validar_campo(arquivos_tt, "Trânsito")
+    bimestrais_est, finais_est = _separar_e_validar_campo(arquivos_est, "Estradas")
+
+    if bool(finais_tt) != bool(finais_est):
+        if finais_tt:
+            raise ArquivoInvalidoError(
+                "O mapa final do ano (Nota Anual) de Trânsito não possui o par "
+                "correspondente em Estradas. Envie o mapa final de ambos os cursos."
+            )
+        raise ArquivoInvalidoError(
+            "O mapa final do ano (Nota Anual) de Estradas não possui o par "
+            "correspondente em Trânsito. Envie o mapa final de ambos os cursos."
+        )
+
+    conjuntos_tt, conjuntos_est = processar_multiplos_bimestres_transito_estradas(
+        bimestrais_tt, bimestrais_est
+    )
+    conjuntos_tt_validos = [c for c in conjuntos_tt if not c[0].empty]
+    conjuntos_est_validos = [c for c in conjuntos_est if not c[0].empty]
+
+    conj_final_tt = None
+    conj_final_est = None
+    if finais_tt and finais_est:
+        arq_tt_final = finais_tt[0]
+        arq_est_final = finais_est[0]
+        if hasattr(arq_tt_final, "seek"):
+            arq_tt_final.seek(0)
+        if hasattr(arq_est_final, "seek"):
+            arq_est_final.seek(0)
+        conj_final_tt, conj_final_est = processar_transito_estradas(
+            arq_tt_final, arq_est_final, aceitar_mapa_final=True
+        )
+        validar_mapa_final(conj_final_tt, conjuntos_tt)
+        validar_mapa_final(conj_final_est, conjuntos_est)
+        if conj_final_tt[0].empty:
+            conj_final_tt = None
+        if conj_final_est[0].empty:
+            conj_final_est = None
+
+    return conjuntos_tt_validos, conjuntos_est_validos, conj_final_tt, conj_final_est
+
+
 with st.sidebar:
     st.divider()
     if eh_transito_estradas:
-        st.info("Modo **Trânsito + Estradas**: envie de 1 a 4 arquivos do mapa de "
-                "Trânsito **e** de 1 a 4 arquivos do mapa de Estradas (um por "
-                "bimestre, pareados; o de Estradas traz as notas do ensino médio). "
-                "Você receberá dois relatórios.")
+        st.info("Modo **Trânsito + Estradas**: envie de 1 a 4 mapas bimestrais de "
+                "Trânsito **e** de 1 a 4 de Estradas (pareados por bimestre; o de "
+                "Estradas traz as notas do ensino médio). Opcionalmente, envie "
+                "também o mapa final do ano (`Nota Anual (1+2+3+4B)`) de ambos os "
+                "cursos para incluir o capítulo de Resultado Final. Você receberá "
+                "dois relatórios.")
     else:
-        st.info("Envie de **1 a 4 arquivos**: o mapa de turma completo do seu "
-                "curso, um arquivo por bimestre. Funciona para qualquer curso "
-                "técnico do EPTNM.")
+        st.info("Envie de **1 a 4 mapas bimestrais** (um por bimestre) e, "
+                "opcionalmente, **1 mapa final do ano** (`Nota Anual (1+2+3+4B)`) "
+                "no mesmo campo para incluir o capítulo de Resultado Final. "
+                "Funciona para qualquer curso técnico do EPTNM.")
 
 if eh_transito_estradas:
     c1, c2 = st.columns(2)
     with c1:
         arquivo_transito = st.file_uploader(
-            "📄 Mapa(s) — Trânsito (.xls) — 1 a 4 arquivos, um por bimestre",
+            "📄 Mapa(s) — Trânsito (.xls) — 1 a 4 bimestrais (+ final opcional)",
             type=["xls"], key="up_transito", accept_multiple_files=True)
     with c2:
         arquivo_estradas = st.file_uploader(
-            "📄 Mapa(s) — Estradas (.xls) — 1 a 4 arquivos, um por bimestre",
+            "📄 Mapa(s) — Estradas (.xls) — 1 a 4 bimestrais (+ final opcional)",
             type=["xls"], key="up_estradas", accept_multiple_files=True)
     arquivos_ok = bool(arquivo_transito and arquivo_estradas)
 else:
     arquivo_unico = st.file_uploader(
-        "📄 Mapa(s) de Turma (.xls) — 1 a 4 arquivos, um por bimestre",
+        "📄 Mapa(s) de Turma (.xls) — 1 a 4 bimestrais (+ final opcional)",
         type=["xls"], key="up_unico", accept_multiple_files=True)
     arquivos_ok = bool(arquivo_unico)
 
-st.caption("ℹ️ O nome do curso e o bimestre são lidos automaticamente do cabeçalho "
-           "de cada arquivo. **Você pode enviar de 1 a 4 arquivos (um por bimestre); "
-           "enviando 2 ou mais, o relatório inclui a Análise Multibimestral.**")
+st.caption("ℹ️ O nome do curso e a etapa são lidos automaticamente do cabeçalho "
+           "de cada arquivo. **Envie de 1 a 4 mapas bimestrais** (com 2 ou mais, "
+           "o relatório inclui a Análise Multibimestral) e, opcionalmente, **+ 1 "
+           "mapa final do ano (`Nota Anual (1+2+3+4B)`)** no mesmo campo para "
+           "incluir o capítulo de Resultado Final.")
+
+with st.expander("⏱️ Carga horária anual — opcional (usada com o Mapa Final)"):
+    st.caption(
+        "O Mapa Final do SIGAA não informa a carga horária efetivamente ministrada. "
+        "Informe a CH anual total (em horas-aula) para avaliar também a reprovação "
+        "por infrequência (< 75%, Art. 61, III da Resolução CEPE-013/2022). "
+        "Deixe em branco para avaliar apenas os critérios por nota."
+    )
+    if eh_transito_estradas:
+        c_ch1, c_ch2 = st.columns(2)
+        with c_ch1:
+            ch_anual_transito = st.number_input(
+                "CH anual — Trânsito (h/a)",
+                min_value=1,
+                max_value=5000,
+                value=None,
+                step=1,
+                placeholder="Opcional (ex.: 1200)",
+                key="ch_anual_transito",
+            )
+        with c_ch2:
+            ch_anual_estradas = st.number_input(
+                "CH anual — Estradas (h/a)",
+                min_value=1,
+                max_value=5000,
+                value=None,
+                step=1,
+                placeholder="Opcional (ex.: 1200)",
+                key="ch_anual_estradas",
+            )
+        ch_anual_unico = None
+    else:
+        ch_anual_unico = st.number_input(
+            "CH anual da turma (h/a)",
+            min_value=1,
+            max_value=5000,
+            value=None,
+            step=1,
+            placeholder="Opcional (ex.: 1200)",
+            key="ch_anual_unico",
+        )
+        ch_anual_transito = None
+        ch_anual_estradas = None
 
 gerar_aluno = st.checkbox("📄 Gerar também um relatório individual (aluno × turma)")
 matricula_aluno = None
@@ -209,23 +351,16 @@ if gerar_aluno and arquivos_ok:
         for f in todos_arquivos:
             f.seek(0)
         if eh_transito_estradas:
-            if len(arquivo_transito) > 4 or len(arquivo_estradas) > 4:
-                raise ArquivoInvalidoError("Envie no máximo 4 arquivos de cada curso (um por bimestre).")
-            conjuntos_tt, conjuntos_est = processar_multiplos_bimestres_transito_estradas(
+            c_tt_validos, c_est_validos, _, _ = _processar_arquivos_integrado(
                 arquivo_transito, arquivo_estradas
             )
-            c_tt_validos = [c for c in conjuntos_tt if not c[0].empty]
-            c_est_validos = [c for c in conjuntos_est if not c[0].empty]
             grupos_listagem = []
             if c_tt_validos:
                 grupos_listagem.append(c_tt_validos)
             if c_est_validos:
                 grupos_listagem.append(c_est_validos)
         else:
-            if len(arquivo_unico) > 4:
-                raise ArquivoInvalidoError("Envie no máximo 4 arquivos por vez (um por bimestre).")
-            conjuntos = processar_multiplos_bimestres(arquivo_unico)
-            c_validos = [c for c in conjuntos if not c[0].empty]
+            c_validos, _ = _processar_arquivos_unico(arquivo_unico)
             grupos_listagem = [c_validos] if c_validos else []
 
         alunos = listar_alunos(grupos_listagem)
@@ -263,7 +398,14 @@ def _fmt_bimestres(bimestres):
     return ",".join(str(b) for b in validos)
 
 
-def _gerar_pdf_para_conjunto(conjunto, usar_ia, api_key, estatisticas_multibimestre=None, bimestres_grupo=None):
+def _gerar_pdf_para_conjunto(
+    conjunto,
+    usar_ia,
+    api_key,
+    estatisticas_multibimestre=None,
+    bimestres_grupo=None,
+    resultado_final=None,
+):
     """Gera (nome_arquivo, pdf_buffer, nome_curso, estat) para um conjunto (df, df, disc, meta)."""
     df_notas, df_faltas, disciplinas_dict, metadados = conjunto
     nome_curso = metadados.get('curso_amigavel') or metadados.get('curso') or 'Curso'
@@ -277,12 +419,19 @@ def _gerar_pdf_para_conjunto(conjunto, usar_ia, api_key, estatisticas_multibimes
         df_notas, nome_curso, disciplinas_dict, estat, df_faltas=df_faltas)
     logo = LOGO_PATH if os.path.exists(LOGO_PATH) else None
     pdf_buffer = relatorios.criar_relatorio_pdf(
-        nome_curso, estat, figuras, logo_path=logo, estatisticas_multibimestre=estatisticas_multibimestre)
+        nome_curso,
+        estat,
+        figuras,
+        logo_path=logo,
+        estatisticas_multibimestre=estatisticas_multibimestre,
+        resultado_final=resultado_final,
+    )
 
     bim = _fmt_bimestres(bimestres_grupo) if bimestres_grupo else (metadados.get('bimestre_num') or 'X')
     serie = metadados.get('serie')
     serie_tag = f"_{serie}aserie" if serie else ""
-    nome_arquivo = f"relatorio_{_slug(nome_curso)}{serie_tag}_bim{bim}.pdf"
+    final_tag = "_final" if resultado_final is not None else ""
+    nome_arquivo = f"relatorio_{_slug(nome_curso)}{serie_tag}_bim{bim}{final_tag}.pdf"
     return nome_arquivo, pdf_buffer, nome_curso, estat
 
 
@@ -342,28 +491,30 @@ def processar_e_enviar():
     try:
         with st.spinner("Processando o(s) mapa(s) de turma..."):
             if eh_transito_estradas:
-                if len(arquivo_transito) > 4 or len(arquivo_estradas) > 4:
-                    raise ArquivoInvalidoError("Envie no máximo 4 arquivos de cada curso (um por bimestre).")
-                conjuntos_tt, conjuntos_est = processar_multiplos_bimestres_transito_estradas(
-                    arquivo_transito, arquivo_estradas
-                )
-                conjuntos_tt_validos = [c for c in conjuntos_tt if not c[0].empty]
-                conjuntos_est_validos = [c for c in conjuntos_est if not c[0].empty]
+                (
+                    conjuntos_tt_validos,
+                    conjuntos_est_validos,
+                    conj_final_tt,
+                    conj_final_est,
+                ) = _processar_arquivos_integrado(arquivo_transito, arquivo_estradas)
 
                 grupos_processar = []
                 if conjuntos_tt_validos:
-                    grupos_processar.append(conjuntos_tt_validos)
+                    grupos_processar.append(
+                        (conjuntos_tt_validos, conj_final_tt, ch_anual_transito)
+                    )
                 if conjuntos_est_validos:
-                    grupos_processar.append(conjuntos_est_validos)
+                    grupos_processar.append(
+                        (conjuntos_est_validos, conj_final_est, ch_anual_estradas)
+                    )
             else:
-                if len(arquivo_unico) > 4:
-                    raise ArquivoInvalidoError("Envie no máximo 4 arquivos por vez (um por bimestre).")
-                conjuntos = processar_multiplos_bimestres(arquivo_unico)
-                conjuntos_validos = [c for c in conjuntos if not c[0].empty]
+                conjuntos_validos, conjunto_final = _processar_arquivos_unico(arquivo_unico)
 
                 grupos_processar = []
                 if conjuntos_validos:
-                    grupos_processar.append(conjuntos_validos)
+                    grupos_processar.append(
+                        (conjuntos_validos, conjunto_final, ch_anual_unico)
+                    )
     except ArquivoInvalidoError as e:
         st.error(str(e))
         return
@@ -382,7 +533,8 @@ def processar_e_enviar():
             cursos = []
             bimestres_enviados = []
             incluiu_relatorio_aluno = False
-            for grupo in grupos_processar:
+            incluiu_resultado_final = False
+            for grupo, conjunto_final, ch_anual in grupos_processar:
                 # O relatório principal é gerado para o bimestre mais recente (o último do grupo ordenado)
                 conjunto_recente = grupo[-1]
                 bimestres_grupo = [c[3].get('bimestre_num') for c in grupo]
@@ -391,10 +543,19 @@ def processar_e_enviar():
                 # Estatísticas multibimestres (calculadas usando todos os bimestres do grupo)
                 estatisticas_multibimestre = relatorios.calcular_estatisticas_multibimestre(grupo)
 
+                resultado_final = None
+                if conjunto_final is not None:
+                    df_n_final, df_f_final, disc_final, _meta_final = conjunto_final
+                    resultado_final = calcular_resultado_final(
+                        df_n_final, df_f_final, disc_final, ch_anual=ch_anual
+                    )
+                    incluiu_resultado_final = True
+
                 nome_arquivo, pdf_buffer, nome_curso, estat = _gerar_pdf_para_conjunto(
                     conjunto_recente, usar_ia, api_key,
                     estatisticas_multibimestre=estatisticas_multibimestre,
                     bimestres_grupo=bimestres_grupo,
+                    resultado_final=resultado_final,
                 )
                 anexos.append((nome_arquivo, pdf_buffer))
                 cursos.append(nome_curso)
@@ -423,6 +584,8 @@ def processar_e_enviar():
         return
 
     bim = _fmt_bimestres(bimestres_enviados) if bimestres_enviados else None
+    if bim and incluiu_resultado_final:
+        bim = f"{bim}+final"
     registrar_uso(cursos, bim, email.strip(), st.secrets)
 
     cursos_fmt = " e ".join(f"**{c}**" for c in cursos)

@@ -21,6 +21,7 @@ import io
 import math
 import re
 from datetime import datetime
+from xml.sax.saxutils import escape as _escape_xml
 
 import matplotlib
 matplotlib.use('Agg')  # backend sem display, adequado para servidor
@@ -1626,7 +1627,14 @@ class _DocComSumario(BaseDocTemplate):
             self.notify('TOCEntry', (1, text, self.page))
 
 
-def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estatisticas_multibimestre=None):
+def criar_relatorio_pdf(
+    nome_curso,
+    estatisticas,
+    figuras,
+    logo_path=None,
+    estatisticas_multibimestre=None,
+    resultado_final=None,
+):
     """Cria o relatório em PDF e devolve um BytesIO pronto para download."""
     buffer = io.BytesIO()
     doc = _DocComSumario(buffer, pagesize=A4)
@@ -1875,6 +1883,25 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
          "pela regra oficial. A coluna Sinal destaca, dentro da lista, quem também "
          "ultrapassa o P90 e o μ+2σ."),
     ]
+    if resultado_final is not None:
+        termos.extend([
+            ("Nota Anual (mapa final)",
+             "Nota acumulada do ano letivo (soma dos 4 bimestres, escala de 0 a 100 pontos), "
+             "obtida a partir do Mapa Final do SIGAA (Nota Anual 1+2+3+4B). Pelo Art. 58 da "
+             "Resolução CEPE-013/2022, a aprovação direta exige NA ≥ 60 em todas as disciplinas "
+             "e frequência global anual ≥ 75% da carga horária total efetivamente ministrada."),
+            ("Reprovação Direta",
+             "Retenção imediata sem direito à recuperação, nos termos do Art. 61 da Resolução "
+             "CEPE-013/2022, quando ocorre ao menos uma das hipóteses: frequência global &lt; 75% "
+             "(Art. 61, III — avaliada somente quando a carga horária anual efetivamente ministrada "
+             "é informada), NA &lt; 40 em mais de 2 disciplinas (Art. 61, II) ou NA &lt; 60 em mais "
+             "de 4 disciplinas (Art. 61, I)."),
+            ("Possibilidade de Recuperação",
+             "Direito de realizar recuperação nas disciplinas com NA &lt; 60, limitado a no máximo "
+             "4 disciplinas no ano (Art. 59, parágrafo único, da Resolução CEPE-013/2022), desde que "
+             "o aluno tenha frequência global ≥ 75% e no máximo 2 disciplinas com NA &lt; 40. Não há "
+             "piso individual por disciplina: todas as disciplinas com NA &lt; 60 entram na recuperação."),
+        ])
     linhas_gloss = [[Paragraph(f"<b>{t}</b>", style_celula_b), Paragraph(d, style_celula)]
                     for t, d in termos]
     tabela_gloss = Table(linhas_gloss, colWidths=[4.5 * cm, 11.5 * cm])
@@ -2544,6 +2571,471 @@ def criar_relatorio_pdf(nome_curso, estatisticas, figuras, logo_path=None, estat
             story.append(Paragraph(
                 "Sem dados suficientes para estimar a probabilidade de reprovação.",
                 style_corpo))
+        story.append(Spacer(1, 0.8 * cm))
+
+    # --- Resultado Final do Ano (Mapa Final — Resolução CEPE-013/2022) ---
+    if resultado_final is not None:
+        quebra_pagina()
+        h1("Resultado Final do Ano")
+
+        criterios_rf = resultado_final.get('criterios') or {}
+        quadro_rf = resultado_final.get('quadro') or {}
+        reprovacoes_df = resultado_final.get('reprovacoes_diretas')
+        if reprovacoes_df is None:
+            reprovacoes_df = pd.DataFrame()
+        recuperacao_df = resultado_final.get('recuperacao')
+        if recuperacao_df is None:
+            recuperacao_df = pd.DataFrame()
+
+        por_disciplina_df = resultado_final.get('por_disciplina')
+        if por_disciplina_df is None:
+            por_disciplina_df = pd.DataFrame()
+        por_aluno_df = resultado_final.get('por_aluno')
+        if por_aluno_df is None:
+            por_aluno_df = pd.DataFrame()
+
+        ch_anual = criterios_rf.get('ch_anual')
+        limite_faltas = criterios_rf.get('limite_faltas')
+
+        style_rf_cab = ParagraphStyle(
+            name='CabRF', parent=style_cab_branco, fontSize=8, leading=10
+        )
+        style_rf_cel = ParagraphStyle(
+            name='CelRF', parent=style_celula, fontSize=8, leading=10
+        )
+        style_rf_centro = ParagraphStyle(
+            name='CelCentroRF', parent=style_cel_centro, fontSize=8, leading=10
+        )
+
+        story.append(Paragraph(
+            "Este capítulo consolida a situação final anual dos estudantes a partir do "
+            "Mapa Final do SIGAA (Nota Anual — 1+2+3+4B, escala de 0 a 100 pontos), "
+            "aplicando os critérios de aprovação, recuperação e reprovação direta previstos "
+            "nas Normas Acadêmicas da Educação Profissional Técnica de Nível Médio (EPTNM) "
+            "do CEFET-MG (Resolução CEPE-013/2022, Arts. 58, 59 e 61).",
+            style_corpo,
+        ))
+        story.append(Spacer(1, 0.4 * cm))
+
+        # Caixa de aviso normativa e de limitações (D9)
+        style_aviso_rf = ParagraphStyle(
+            name='AvisoResultadoFinal',
+            parent=style_celula,
+            fontSize=9,
+            leading=12,
+            textColor=colors.HexColor('#8a6d00'),
+        )
+        if ch_anual is not None:
+            freq_aviso = f"avaliada com carga horária informada de {ch_anual} h/a"
+        else:
+            freq_aviso = "<b>não avaliada: carga horária não informada</b>"
+        texto_aviso_rf = (
+            "Quadro de acompanhamento calculado a partir do mapa final do SIGAA. "
+            "Não substitui o resultado oficial (SIGAA/conselho de classe). "
+            "Critérios das Normas Acadêmicas da EPTNM do CEFET-MG (Resolução CEPE-013/2022): "
+            "aprovação com nota anual ≥ 60 em cada disciplina e frequência ≥ 75% da carga "
+            "horária total efetivamente ministrada (Art. 58); reprovação direta, sem direito "
+            "à recuperação, com nota anual &lt; 40 em mais de 2 disciplinas (Art. 61, II), "
+            "&lt; 60 em mais de 4 disciplinas (Art. 61, I) ou frequência &lt; 75% (Art. 61, III); "
+            "recuperação nas disciplinas com nota &lt; 60, no máximo 4 (Art. 59, parágrafo único). "
+            f"Frequência {freq_aviso}. "
+            "Disciplinas sem nota lançada não entram nas contagens."
+        )
+        tabela_aviso_rf = Table([[Paragraph(texto_aviso_rf, style_aviso_rf)]], colWidths=[16 * cm])
+        tabela_aviso_rf.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#fcf8e3')),
+            ('BOX', (0, 0), (-1, -1), 0.5, colors.HexColor('#faf2cc')),
+            ('TOPPADDING', (0, 0), (-1, -1), 8),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
+            ('LEFTPADDING', (0, 0), (-1, -1), 10),
+            ('RIGHTPADDING', (0, 0), (-1, -1), 10),
+        ]))
+        story.append(tabela_aviso_rf)
+        story.append(Spacer(1, 0.5 * cm))
+
+        # --- Quadro Geral do Ano ---
+        h2("Quadro Geral do Ano")
+        story.append(Spacer(1, 0.3 * cm))
+
+        total_rf = int(quadro_rf.get('total_alunos', 0))
+
+        def _fmt_pct_rf(qtd):
+            if total_rf <= 0:
+                return "—"
+            return f"{100.0 * qtd / total_rf:.1f}%".replace('.', ',')
+
+        aprovados_rf = int(quadro_rf.get('aprovados', 0))
+        recuperacao_rf = int(quadro_rf.get('recuperacao', 0))
+        rep_nota_40_rf = int(quadro_rf.get('reprovados_nota_40', 0))
+        rep_nota_60_rf = int(quadro_rf.get('reprovados_nota_60', 0))
+        rep_infreq_rf = int(quadro_rf.get('reprovados_infrequencia', 0))
+        sem_notas_rf = int(quadro_rf.get('sem_notas', 0))
+
+        style_cel_centro_b = ParagraphStyle(
+            name='CelCentroBoldRF', parent=style_celula_b, alignment=TA_CENTER
+        )
+        dados_quadro_rf = [[
+            Paragraph("<b>Situação</b>", style_cab_branco),
+            Paragraph("<b>Nº de alunos</b>", style_cab_branco),
+            Paragraph("<b>% da turma</b>", style_cab_branco),
+        ]]
+        if ch_anual is not None:
+            infreq_qtd, infreq_pct = str(rep_infreq_rf), _fmt_pct_rf(rep_infreq_rf)
+        else:
+            infreq_qtd, infreq_pct = "não avaliada", "não avaliada"
+        linhas_quadro_rf = [
+            ("Aprovados", str(aprovados_rf), _fmt_pct_rf(aprovados_rf)),
+            ("Possibilidade de recuperação", str(recuperacao_rf), _fmt_pct_rf(recuperacao_rf)),
+            ("Reprovação direta por infrequência", infreq_qtd, infreq_pct),
+            ("Reprovação direta por nota (&lt; 40 em mais de 2 disciplinas)",
+             str(rep_nota_40_rf), _fmt_pct_rf(rep_nota_40_rf)),
+            ("Reprovação direta por nota (&lt; 60 em mais de 4 disciplinas)",
+             str(rep_nota_60_rf), _fmt_pct_rf(rep_nota_60_rf)),
+            ("Sem notas lançadas", str(sem_notas_rf), _fmt_pct_rf(sem_notas_rf)),
+        ]
+
+        for rotulo, qtd_txt, pct_txt in linhas_quadro_rf:
+            dados_quadro_rf.append([
+                Paragraph(rotulo, style_celula),
+                Paragraph(qtd_txt, style_cel_centro),
+                Paragraph(pct_txt, style_cel_centro),
+            ])
+        dados_quadro_rf.append([
+            Paragraph("<b>Total</b>", style_celula_b),
+            Paragraph(f"<b>{total_rf}</b>", style_cel_centro_b),
+            Paragraph("<b>100,0%</b>" if total_rf > 0 else "<b>—</b>", style_cel_centro_b),
+        ])
+
+        tabela_quadro_rf = Table(
+            dados_quadro_rf, colWidths=[10.5 * cm, 2.5 * cm, 3.0 * cm], repeatRows=1
+        )
+        tabela_quadro_rf.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), COR_CABECALHO_TABELA),
+            ('TEXTCOLOR', (0, 0), (-1, 0), COR_TEXTO_CABECALHO_TABELA),
+            ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#eef1f7')),
+            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+            ('TOPPADDING', (0, 0), (-1, -1), 4),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+        ]))
+        legenda("Quadro final do ano")
+        story.append(tabela_quadro_rf)
+        story.append(Spacer(1, 0.8 * cm))
+
+        # --- Reprovações Diretas ---
+        h2("Reprovações Diretas")
+        story.append(Spacer(1, 0.3 * cm))
+        if ch_anual is None:
+            story.append(Paragraph(
+                "Reprovação por infrequência (Art. 61, III) não avaliada: "
+                "carga horária não informada.",
+                style_nota,
+            ))
+            story.append(Spacer(1, 0.3 * cm))
+        else:
+            story.append(Paragraph(
+                f"Critério de frequência aplicado: carga horária anual de {ch_anual} h/a "
+                f"(reprovação direta acima de {limite_faltas} faltas — frequência inferior a 75%).",
+                style_caption,
+            ))
+            story.append(Spacer(1, 0.3 * cm))
+
+        if not reprovacoes_df.empty:
+            if ch_anual is not None:
+                cab_rep = [
+                    Paragraph("<b>Aluno</b>", style_rf_cab),
+                    Paragraph("<b>Motivo / Situação</b>", style_rf_cab),
+                    Paragraph("<b>Disc. &lt; 40</b>", style_rf_cab),
+                    Paragraph("<b>Disc. &lt; 60</b>", style_rf_cab),
+                    Paragraph("<b>Faltas</b>", style_rf_cab),
+                    Paragraph("<b>Freq.</b>", style_rf_cab),
+                ]
+                larguras_rep = [4.5 * cm, 4.7 * cm, 1.7 * cm, 1.7 * cm, 1.6 * cm, 1.8 * cm]
+            else:
+                cab_rep = [
+                    Paragraph("<b>Aluno</b>", style_rf_cab),
+                    Paragraph("<b>Motivo / Situação</b>", style_rf_cab),
+                    Paragraph("<b>Disc. &lt; 40</b>", style_rf_cab),
+                    Paragraph("<b>Disc. &lt; 60</b>", style_rf_cab),
+                    Paragraph("<b>Faltas</b>", style_rf_cab),
+                ]
+                larguras_rep = [5.2 * cm, 5.4 * cm, 1.8 * cm, 1.8 * cm, 1.8 * cm]
+
+            dados_rep = [cab_rep]
+            for _, row in reprovacoes_df.iterrows():
+                linha_rep = [
+                    Paragraph(_escape_xml(str(row['nome'])), style_rf_cel),
+                    Paragraph(_escape_xml(str(row['situacao'])), style_rf_cel),
+                    Paragraph(str(int(row['n_abaixo_40'])), style_rf_centro),
+                    Paragraph(str(int(row['n_abaixo_60'])), style_rf_centro),
+                    Paragraph(str(int(row['total_faltas'])), style_rf_centro),
+                ]
+                if ch_anual is not None:
+                    freq_val = row.get('frequencia')
+                    freq_txt = (
+                        f"{float(freq_val) * 100:.1f}%".replace('.', ',')
+                        if pd.notna(freq_val)
+                        else "—"
+                    )
+                    linha_rep.append(Paragraph(freq_txt, style_rf_centro))
+                dados_rep.append(linha_rep)
+
+            tabela_rep = Table(dados_rep, colWidths=larguras_rep, repeatRows=1)
+            tabela_rep.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, 0), COR_CABECALHO_TABELA),
+                ('TEXTCOLOR', (0, 0), (-1, 0), COR_TEXTO_CABECALHO_TABELA),
+                ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+                ('TOPPADDING', (0, 0), (-1, -1), 4),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+            ]))
+            legenda("Alunos com reprovação direta")
+            story.append(tabela_rep)
+        else:
+            story.append(Paragraph(
+                "Nenhum aluno enquadrado em reprovação direta pelos critérios avaliados.",
+                style_corpo,
+            ))
+        story.append(Spacer(1, 0.8 * cm))
+
+        # --- Alunos com Possibilidade de Recuperação ---
+        h2("Alunos com Possibilidade de Recuperação")
+        story.append(Spacer(1, 0.3 * cm))
+        story.append(Paragraph(
+            "Estudantes com 1 a 4 disciplinas abaixo de 60 pontos (e no máximo 2 abaixo "
+            "de 40), com direito à recuperação nos termos do Art. 59, parágrafo único, "
+            "da Resolução CEPE-013/2022. Não há nota mínima individual por disciplina "
+            "para ingresso na recuperação.",
+            style_corpo,
+        ))
+        story.append(Spacer(1, 0.3 * cm))
+
+        if not recuperacao_df.empty:
+            dados_rec = [[
+                Paragraph("<b>Aluno</b>", style_cab_branco),
+                Paragraph("<b>Nº de disciplinas</b>", style_cab_branco),
+                Paragraph("<b>Disciplinas (nota)</b>", style_cab_branco),
+                Paragraph("<b>Pontos que faltam</b>", style_cab_branco),
+            ]]
+            grupos_rec = []
+            for _, grupo in recuperacao_df.groupby('matricula', sort=False):
+                grupos_rec.append((str(grupo['nome'].iloc[0]), grupo))
+            grupos_rec.sort(key=lambda g: (-len(g[1]), g[0]))
+            for nome_rec, grupo in grupos_rec:
+                discs_txt = "; ".join(
+                    f"{str(r['disciplina']).strip().title()} "
+                    "(" + f"{float(r['nota']):.1f}".replace('.', ',') + ")"
+                    for _, r in grupo.iterrows()
+                )
+                faltam_txt = "; ".join(
+                    f"{float(v):.1f}".replace('.', ',') for v in grupo['pontos_faltantes']
+                )
+                dados_rec.append([
+                    Paragraph(_escape_xml(nome_rec), style_celula),
+                    Paragraph(str(len(grupo)), style_cel_centro),
+                    Paragraph(_escape_xml(discs_txt), style_celula),
+                    Paragraph(faltam_txt, style_cel_centro),
+                ])
+
+            tabela_rec = Table(
+                dados_rec, colWidths=[4.5 * cm, 2.0 * cm, 7.0 * cm, 2.5 * cm], repeatRows=1
+            )
+            tabela_rec.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, 0), COR_CABECALHO_TABELA),
+                ('TEXTCOLOR', (0, 0), (-1, 0), COR_TEXTO_CABECALHO_TABELA),
+                ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+                ('TOPPADDING', (0, 0), (-1, -1), 4),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+            ]))
+            legenda("Alunos com possibilidade de recuperação")
+            story.append(tabela_rec)
+            story.append(Spacer(1, 0.2 * cm))
+            n_alunos_rec = int(recuperacao_df['nome'].nunique())
+            n_pend_rec = int(len(recuperacao_df))
+            story.append(Paragraph(
+                f"Total: {n_alunos_rec} aluno(s) em recuperação, somando {n_pend_rec} "
+                f"disciplina(s) pendente(s).",
+                style_caption,
+            ))
+        else:
+            story.append(Paragraph(
+                "Nenhum aluno enquadrado com possibilidade de recuperação.",
+                style_corpo,
+            ))
+        story.append(Spacer(1, 0.8 * cm))
+
+        # --- Resultado por Disciplina ---
+        h2("Resultado por Disciplina")
+        story.append(Spacer(1, 0.3 * cm))
+
+        if not por_disciplina_df.empty:
+            dados_disc_rf = [[
+                Paragraph("<b>Disciplina</b>", style_rf_cab),
+                Paragraph("<b>Com nota</b>", style_rf_cab),
+                Paragraph("<b>Média anual</b>", style_rf_cab),
+                Paragraph("<b>Aprovados (≥ 60)</b>", style_rf_cab),
+                Paragraph("<b>Abaixo de 60</b>", style_rf_cab),
+                Paragraph("<b>Abaixo de 40</b>", style_rf_cab),
+                Paragraph("<b>% aprovação</b>", style_rf_cab),
+                Paragraph("<b>Faltas (média)</b>", style_rf_cab),
+            ]]
+            for _, row in por_disciplina_df.iterrows():
+                disc_nome = str(row['disciplina']).strip().title()
+                media_val = row.get('media')
+                media_txt = (
+                    f"{float(media_val):.1f}".replace('.', ',')
+                    if pd.notna(media_val)
+                    else "—"
+                )
+                pct_val = row.get('pct_aprovado')
+                pct_txt = (
+                    f"{float(pct_val):.1f}%".replace('.', ',')
+                    if pd.notna(pct_val)
+                    else "—"
+                )
+                mf_val = row.get('media_faltas')
+                mf_txt = (
+                    f"{float(mf_val):.1f}".replace('.', ',')
+                    if pd.notna(mf_val)
+                    else "—"
+                )
+                dados_disc_rf.append([
+                    Paragraph(_escape_xml(disc_nome), style_rf_cel),
+                    Paragraph(str(int(row['n_com_nota'])), style_rf_centro),
+                    Paragraph(media_txt, style_rf_centro),
+                    Paragraph(str(int(row['n_aprovado'])), style_rf_centro),
+                    Paragraph(str(int(row['n_abaixo_60'])), style_rf_centro),
+                    Paragraph(str(int(row['n_abaixo_40'])), style_rf_centro),
+                    Paragraph(pct_txt, style_rf_centro),
+                    Paragraph(mf_txt, style_rf_centro),
+                ])
+
+            tabela_disc_rf = Table(
+                dados_disc_rf,
+                colWidths=[4.0 * cm, 1.4 * cm, 1.6 * cm, 1.9 * cm, 1.8 * cm, 1.8 * cm, 1.8 * cm, 1.7 * cm],
+                repeatRows=1,
+            )
+            tabela_disc_rf.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, 0), COR_CABECALHO_TABELA),
+                ('TEXTCOLOR', (0, 0), (-1, 0), COR_TEXTO_CABECALHO_TABELA),
+                ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+                ('TOPPADDING', (0, 0), (-1, -1), 4),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+                ('LEFTPADDING', (0, 0), (-1, -1), 4),
+                ('RIGHTPADDING', (0, 0), (-1, -1), 4),
+            ]))
+            legenda("Resultado final por disciplina")
+            story.append(tabela_disc_rf)
+            story.append(Spacer(1, 0.2 * cm))
+            story.append(Paragraph(
+                "A coluna Abaixo de 40 é subconjunto de Abaixo de 60; disciplinas sem "
+                "notas lançadas aparecem com \"—\" na média e no percentual de aprovação.",
+                style_caption,
+            ))
+        else:
+            story.append(Paragraph(
+                "Sem disciplinas disponíveis para o resumo anual.",
+                style_corpo,
+            ))
+        story.append(Spacer(1, 0.8 * cm))
+
+        # --- Resultado Final por Aluno ---
+        h2("Resultado Final por Aluno")
+        story.append(Spacer(1, 0.3 * cm))
+
+        if not por_aluno_df.empty:
+            por_aluno_ord = por_aluno_df.sort_values(
+                by='nome', ascending=True, kind='mergesort'
+            )
+            if ch_anual is not None:
+                cab_aluno_rf = [
+                    Paragraph("<b>Aluno</b>", style_rf_cab),
+                    Paragraph("<b>Média anual</b>", style_rf_cab),
+                    Paragraph("<b>Aprov.</b>", style_rf_cab),
+                    Paragraph("<b>&lt; 60</b>", style_rf_cab),
+                    Paragraph("<b>&lt; 40</b>", style_rf_cab),
+                    Paragraph("<b>Sem nota</b>", style_rf_cab),
+                    Paragraph("<b>Faltas</b>", style_rf_cab),
+                    Paragraph("<b>Frequência</b>", style_rf_cab),
+                    Paragraph("<b>Situação</b>", style_rf_cab),
+                ]
+                larguras_aluno_rf = [
+                    3.5 * cm, 1.4 * cm, 1.2 * cm, 1.1 * cm,
+                    1.1 * cm, 1.3 * cm, 1.2 * cm, 1.8 * cm, 3.4 * cm,
+                ]
+            else:
+                cab_aluno_rf = [
+                    Paragraph("<b>Aluno</b>", style_rf_cab),
+                    Paragraph("<b>Média anual</b>", style_rf_cab),
+                    Paragraph("<b>Aprov.</b>", style_rf_cab),
+                    Paragraph("<b>&lt; 60</b>", style_rf_cab),
+                    Paragraph("<b>&lt; 40</b>", style_rf_cab),
+                    Paragraph("<b>Sem nota</b>", style_rf_cab),
+                    Paragraph("<b>Faltas</b>", style_rf_cab),
+                    Paragraph("<b>Situação</b>", style_rf_cab),
+                ]
+                larguras_aluno_rf = [
+                    4.2 * cm, 1.5 * cm, 1.3 * cm, 1.2 * cm,
+                    1.2 * cm, 1.4 * cm, 1.3 * cm, 3.9 * cm,
+                ]
+
+            dados_aluno_rf = [cab_aluno_rf]
+            for _, row in por_aluno_ord.iterrows():
+                media_val = row.get('media_final')
+                media_txt = (
+                    f"{float(media_val):.1f}".replace('.', ',')
+                    if pd.notna(media_val)
+                    else "—"
+                )
+                linha_aluno_rf = [
+                    Paragraph(_escape_xml(str(row['nome'])), style_rf_cel),
+                    Paragraph(media_txt, style_rf_centro),
+                    Paragraph(str(int(row['n_aprovado'])), style_rf_centro),
+                    Paragraph(str(int(row['n_abaixo_60'])), style_rf_centro),
+                    Paragraph(str(int(row['n_abaixo_40'])), style_rf_centro),
+                    Paragraph(str(int(row['n_sem_nota'])), style_rf_centro),
+                    Paragraph(str(int(row['total_faltas'])), style_rf_centro),
+                ]
+                if ch_anual is not None:
+                    freq_val = row.get('frequencia')
+                    freq_txt = (
+                        f"{float(freq_val) * 100:.1f}%".replace('.', ',')
+                        if pd.notna(freq_val)
+                        else "—"
+                    )
+                    linha_aluno_rf.append(Paragraph(freq_txt, style_rf_centro))
+                linha_aluno_rf.append(
+                    Paragraph(_escape_xml(str(row['situacao'])), style_rf_cel)
+                )
+                dados_aluno_rf.append(linha_aluno_rf)
+
+            tabela_aluno_rf = Table(
+                dados_aluno_rf, colWidths=larguras_aluno_rf, repeatRows=1
+            )
+            tabela_aluno_rf.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, 0), COR_CABECALHO_TABELA),
+                ('TEXTCOLOR', (0, 0), (-1, 0), COR_TEXTO_CABECALHO_TABELA),
+                ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+                ('TOPPADDING', (0, 0), (-1, -1), 4),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+                ('LEFTPADDING', (0, 0), (-1, -1), 4),
+                ('RIGHTPADDING', (0, 0), (-1, -1), 4),
+            ]))
+            legenda("Resultado final por aluno")
+            story.append(tabela_aluno_rf)
+        else:
+            story.append(Paragraph(
+                "Sem alunos disponíveis para o resultado final.",
+                style_corpo,
+            ))
         story.append(Spacer(1, 0.8 * cm))
 
     # --- 6. Comentário da IA ---

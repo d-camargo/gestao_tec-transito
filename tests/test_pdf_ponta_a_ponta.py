@@ -13,12 +13,20 @@ import unittest
 import pandas as pd
 import pytest
 
+from core.manipulacao import (
+    processar_mapa_final,
+    processar_multiplos_bimestres,
+    separar_mapa_final,
+    validar_mapa_final,
+)
 from core.relatorios import (
     calcular_estatisticas,
     calcular_estatisticas_multibimestre,
     criar_relatorio_pdf,
     gerar_todos_graficos,
 )
+from core.resultado_final import calcular_resultado_final
+from tests.conftest import mapa_final_sintetico, mapa_sintetico
 
 DISCIPLINAS = {
     'MAT': 'MATEMÁTICA - 2ª SÉRIE',
@@ -154,6 +162,60 @@ class TestSecoesRemovidasNaoAparecem(unittest.TestCase):
         self.assertIn('Análise Multibimestral', texto)
         self.assertIn('Probabilidade de Reprovação', texto)
         self.assertIn('Índice de Desempenho do Aluno', texto)
+
+
+class TestPdfBimestralComMapaFinal(unittest.TestCase):
+    """Fluxo ponta a ponta com 1 mapa bimestral + 1 mapa final (Nota Anual)."""
+
+    def test_pipeline_bimestral_mais_mapa_final_inclui_capitulo_no_pdf(self):
+        df_b1 = mapa_sintetico(
+            curso="TÉCNICO EM TRÂNSITO",
+            bimestre=1,
+            turma="TRA.1A",
+        )
+        df_final = mapa_final_sintetico(
+            curso="TÉCNICO EM TRÂNSITO",
+            turma="TRA.1A",
+        )
+
+        bimestrais, finais = separar_mapa_final([df_final, df_b1])
+        self.assertEqual(len(bimestrais), 1)
+        self.assertEqual(len(finais), 1)
+
+        conjuntos = processar_multiplos_bimestres(bimestrais)
+        conjunto_final = processar_mapa_final(finais[0])
+        validar_mapa_final(conjunto_final, conjuntos)
+
+        df_n_final, df_f_final, disc_final, _meta_final = conjunto_final
+        resultado_final = calcular_resultado_final(
+            df_n_final, df_f_final, disc_final, ch_anual=None
+        )
+
+        df_n, df_f, disc, meta = conjuntos[-1]
+        nome_curso = meta.get('curso_amigavel') or meta.get('curso') or 'Trânsito'
+        stats = calcular_estatisticas(df_n, disc, df_faltas=df_f, metadados=meta)
+        figuras = gerar_todos_graficos(df_n, nome_curso, disc, stats, df_f)
+        buf = criar_relatorio_pdf(
+            nome_curso, stats, figuras, resultado_final=resultado_final
+        )
+
+        conteudo = buf.getvalue()
+        self.assertIsNotNone(conteudo)
+        self.assertGreater(len(conteudo), 1000)
+
+        fitz = pytest.importorskip('fitz')
+        doc = fitz.open(stream=conteudo, filetype='pdf')
+        try:
+            texto = '\n'.join(pagina.get_text() for pagina in doc)
+        finally:
+            doc.close()
+
+        self.assertIn('Resultado Final do Ano', texto)
+        self.assertIn('Quadro Geral do Ano', texto)
+        self.assertIn('Resolução CEPE-013/2022', texto)
+        self.assertNotIn('Análise Multibimestral', texto)
+        for secao in SECOES_REMOVIDAS:
+            self.assertNotIn(secao, texto)
 
 
 if __name__ == "__main__":
