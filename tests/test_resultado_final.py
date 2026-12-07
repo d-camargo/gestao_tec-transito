@@ -13,7 +13,10 @@ from core.resultado_final import (
     MAX_DISCIPLINAS_RECUPERACAO,
     PISO_RECUPERACAO_ANUAL,
     PONTOS_APROVACAO_ANUAL,
+    ROTULOS_SITUACAO,
     calcular_resultado_final,
+    resultado_final_do_aluno,
+    texto_aviso_resultado_final,
 )
 from tests.conftest import mapa_final_sintetico
 
@@ -485,3 +488,264 @@ def test_faltas_nan_contadas_como_zero_e_integracao_com_mapa_final_sintetico():
         + q["sem_notas"]
         == q["total_alunos"]
     )
+
+
+def test_disciplinas_abaixo_60_inclui_reprovado_direto_e_deriva_recuperacao():
+    cods = list(DISCIPLINAS_6.keys())
+    # Beatriz (Recuperação): 1 nota < 40, 1 nota == 40.0 (não é < 40), 1 nota 55.0
+    notas_rec = _notas_todas(DISCIPLINAS_6, 70.0) | {
+        cods[0]: 55.0,
+        cods[1]: 40.0,
+        cods[2]: 35.0,
+    }
+    # Daniel (Reprovado direto por 3 < 40)
+    notas_rep40 = _notas_todas(DISCIPLINAS_6, 70.0) | {
+        cods[0]: 39.9,
+        cods[1]: 10.0,
+        cods[2]: 25.0,
+    }
+    # Ana (Aprovada): não entra em disciplinas_abaixo_60
+    notas_ok = _notas_todas(DISCIPLINAS_6, 80.0)
+
+    df_n, df_f = _montar_dfs(
+        DISCIPLINAS_6,
+        [
+            ("20260000001", "Daniel", notas_rep40, {}),
+            ("20260000002", "Beatriz", notas_rec, {}),
+            ("20260000003", "Ana", notas_ok, {}),
+        ],
+    )
+
+    res = calcular_resultado_final(df_n, df_f, DISCIPLINAS_6)
+    ab60 = res["disciplinas_abaixo_60"]
+    rec = res["recuperacao"]
+
+    assert list(ab60.columns) == [
+        "matricula",
+        "nome",
+        "codigo",
+        "disciplina",
+        "nota",
+        "pontos_faltantes",
+        "abaixo_40",
+    ]
+    # Ordenado por nome, depois nota crescente
+    assert list(ab60["nome"]) == [
+        "Beatriz",
+        "Beatriz",
+        "Beatriz",
+        "Daniel",
+        "Daniel",
+        "Daniel",
+    ]
+
+    # Daniel (reprovado direto com 3 < 40) tem as 3 em disciplinas_abaixo_60 e nenhuma em recuperacao
+    ab60_daniel = ab60[ab60["nome"] == "Daniel"]
+    assert len(ab60_daniel) == 3
+    assert list(ab60_daniel["nota"]) == pytest.approx([10.0, 25.0, 39.9])
+    assert list(ab60_daniel["pontos_faltantes"]) == pytest.approx([50.0, 35.0, 20.1])
+    assert list(ab60_daniel["abaixo_40"]) == [True, True, True]
+    assert "Daniel" not in set(rec["nome"])
+
+    # Beatriz (Recuperação): abaixo_40 True só para 35.0 (40.0 é False)
+    ab60_bia = ab60[ab60["nome"] == "Beatriz"]
+    assert list(ab60_bia["nota"]) == pytest.approx([35.0, 40.0, 55.0])
+    assert list(ab60_bia["abaixo_40"]) == [True, False, False]
+
+    # recuperacao igual à de antes para aluno em Recuperação (sem a coluna abaixo_40)
+    assert list(rec.columns) == [
+        "matricula",
+        "nome",
+        "codigo",
+        "disciplina",
+        "nota",
+        "pontos_faltantes",
+    ]
+    assert list(rec["nome"]) == ["Beatriz", "Beatriz", "Beatriz"]
+    assert list(rec["nota"]) == pytest.approx([35.0, 40.0, 55.0])
+    assert list(rec["pontos_faltantes"]) == pytest.approx([25.0, 20.0, 5.0])
+
+
+def test_resultado_final_do_aluno_todas_as_seis_situacoes():
+    cods = list(DISCIPLINAS_6.keys())
+    df_n, df_f = _montar_dfs(
+        DISCIPLINAS_6,
+        [
+            # 1. Aprovado (com 1 disciplina sem nota para testar n_sem_nota)
+            (
+                "20260000001",
+                "A1 Aprovado",
+                {c: 80.0 for c in cods[:5]} | {cods[5]: np.nan},
+                {cods[0]: 10},
+            ),
+            # 2. Recuperação (3 notas fora de ordem: 55, 30, 45)
+            (
+                "20260000002",
+                "A2 Recuperacao",
+                _notas_todas(DISCIPLINAS_6, 70.0)
+                | {cods[0]: 55.0, cods[1]: 30.0, cods[2]: 45.0},
+                {cods[0]: 5},
+            ),
+            # 3. Reprovado por infrequência (26 faltas em CH=100, e 1 nota < 60)
+            (
+                "20260000003",
+                "A3 Infrequente",
+                _notas_todas(DISCIPLINAS_6, 70.0) | {cods[0]: 52.0},
+                {cods[0]: 26},
+            ),
+            # 4. Reprovado por nota (< 40 em > 2)
+            (
+                "20260000004",
+                "A4 Nota40",
+                _notas_todas(DISCIPLINAS_6, 70.0)
+                | {cods[0]: 38.0, cods[1]: 15.0, cods[2]: 25.0},
+                {cods[0]: 4},
+            ),
+            # 5. Reprovado por nota (< 60 em > 4, todas >= 40)
+            (
+                "20260000005",
+                "A5 Nota60",
+                {
+                    cods[0]: 58.0,
+                    cods[1]: 42.0,
+                    cods[2]: 50.0,
+                    cods[3]: 40.0,
+                    cods[4]: 55.0,
+                    cods[5]: 75.0,
+                },
+                {cods[0]: 2},
+            ),
+            # 6. Sem notas lançadas
+            ("20260000006", "A6 SemNotas", {}, {cods[0]: 0}),
+        ],
+    )
+
+    res = calcular_resultado_final(df_n, df_f, DISCIPLINAS_6, ch_anual=100)
+    assert len(ROTULOS_SITUACAO) == 6
+
+    # 1. Aprovado
+    r1 = resultado_final_do_aluno(res, "20260000001")
+    assert r1["encontrado"] is True
+    assert r1["criterios"] is res["criterios"]
+    assert r1["situacao"] == rf.SITUACAO_APROVADO
+    assert r1["rotulo"] == "Aprovado"
+    assert "Art. 58" in r1["fundamento"]
+    assert r1["n_aprovado"] == 5
+    assert r1["n_abaixo_60"] == 0
+    assert r1["n_abaixo_40"] == 0
+    assert r1["n_sem_nota"] == 1
+    assert r1["total_faltas"] == 10
+    assert r1["frequencia"] == pytest.approx(0.90)
+    assert r1["media_final"] == pytest.approx(80.0)
+    assert r1["disciplinas_abaixo_60"].empty
+    assert list(r1["disciplinas_abaixo_60"].columns) == [
+        "codigo",
+        "disciplina",
+        "nota",
+        "pontos_faltantes",
+        "abaixo_40",
+    ]
+
+    # 2. Recuperação
+    r2 = resultado_final_do_aluno(res, "20260000002")
+    assert r2["encontrado"] is True
+    assert r2["situacao"] == rf.SITUACAO_RECUPERACAO
+    assert r2["rotulo"] == "Direito à recuperação"
+    assert "Art. 59, parágrafo único" in r2["fundamento"]
+    assert r2["n_aprovado"] == 3
+    assert r2["n_abaixo_60"] == 3
+    assert r2["n_abaixo_40"] == 1
+    assert r2["n_sem_nota"] == 0
+    assert list(r2["disciplinas_abaixo_60"]["nota"]) == pytest.approx([30.0, 45.0, 55.0])
+    assert list(r2["disciplinas_abaixo_60"]["pontos_faltantes"]) == pytest.approx(
+        [30.0, 15.0, 5.0]
+    )
+    assert list(r2["disciplinas_abaixo_60"]["abaixo_40"]) == [True, False, False]
+
+    # 3. Reprovado por infrequência
+    r3 = resultado_final_do_aluno(res, "20260000003")
+    assert r3["encontrado"] is True
+    assert r3["situacao"] == rf.SITUACAO_REPROVADO_INFREQUENCIA
+    assert r3["rotulo"] == "Reprovado direto — infrequência"
+    assert "Art. 61, III" in r3["fundamento"]
+    assert r3["total_faltas"] == 26
+    assert r3["frequencia"] == pytest.approx(0.74)
+    assert list(r3["disciplinas_abaixo_60"]["nota"]) == pytest.approx([52.0])
+    assert list(r3["disciplinas_abaixo_60"]["pontos_faltantes"]) == pytest.approx([8.0])
+
+    # 4. Reprovado por nota (< 40 em > 2)
+    r4 = resultado_final_do_aluno(res, "20260000004")
+    assert r4["encontrado"] is True
+    assert r4["situacao"] == rf.SITUACAO_REPROVADO_NOTA_40
+    assert r4["rotulo"] == "Reprovado direto — nota"
+    assert "Art. 61, II" in r4["fundamento"]
+    assert r4["n_abaixo_40"] == 3
+    assert r4["n_abaixo_60"] == 3
+    assert list(r4["disciplinas_abaixo_60"]["nota"]) == pytest.approx([15.0, 25.0, 38.0])
+    assert list(r4["disciplinas_abaixo_60"]["pontos_faltantes"]) == pytest.approx(
+        [45.0, 35.0, 22.0]
+    )
+    assert list(r4["disciplinas_abaixo_60"]["abaixo_40"]) == [True, True, True]
+
+    # 5. Reprovado por nota (< 60 em > 4)
+    r5 = resultado_final_do_aluno(res, "20260000005")
+    assert r5["encontrado"] is True
+    assert r5["situacao"] == rf.SITUACAO_REPROVADO_NOTA_60
+    assert r5["rotulo"] == "Reprovado direto — nota"
+    assert "Art. 61, I" in r5["fundamento"]
+    assert r5["n_abaixo_60"] == 5
+    assert r5["n_abaixo_40"] == 0
+    assert list(r5["disciplinas_abaixo_60"]["nota"]) == pytest.approx(
+        [40.0, 42.0, 50.0, 55.0, 58.0]
+    )
+    assert list(r5["disciplinas_abaixo_60"]["pontos_faltantes"]) == pytest.approx(
+        [20.0, 18.0, 10.0, 5.0, 2.0]
+    )
+    assert list(r5["disciplinas_abaixo_60"]["abaixo_40"]) == [False] * 5
+
+    # 6. Sem notas lançadas
+    r6 = resultado_final_do_aluno(res, "20260000006")
+    assert r6["encontrado"] is True
+    assert r6["situacao"] == rf.SITUACAO_SEM_NOTAS
+    assert r6["rotulo"] == "Sem notas lançadas"
+    assert "Nenhuma nota anual" in r6["fundamento"]
+    assert r6["n_aprovado"] == 0
+    assert r6["n_abaixo_60"] == 0
+    assert r6["n_abaixo_40"] == 0
+    assert r6["n_sem_nota"] == 6
+    assert math.isnan(r6["media_final"])
+    assert r6["disciplinas_abaixo_60"].empty
+
+
+def test_resultado_final_do_aluno_matricula_espacos_int_e_ausente():
+    discs = {"D1": "Matemática", "D2": "Física"}
+    df_n, df_f = _montar_dfs(
+        discs,
+        [("  20260000099 ", "Clara", {"D1": 50.0, "D2": 75.0}, {"D1": 2, "D2": 0})],
+    )
+    res = calcular_resultado_final(df_n, df_f, discs)
+
+    # Casa com espaços extras e com inteiro
+    com_espacos = resultado_final_do_aluno(res, "  20260000099\t")
+    com_int = resultado_final_do_aluno(res, 20260000099)
+    for r in (com_espacos, com_int):
+        assert r["encontrado"] is True
+        assert r["situacao"] == rf.SITUACAO_RECUPERACAO
+        assert r["frequencia"] is None
+        assert list(r["disciplinas_abaixo_60"]["codigo"]) == ["D1"]
+        assert list(r["disciplinas_abaixo_60"]["pontos_faltantes"]) == pytest.approx([10.0])
+
+    # Matrícula ausente → exatamente {'encontrado': False, 'criterios': ...}
+    ausente = resultado_final_do_aluno(res, "99999999999")
+    assert ausente == {"encontrado": False, "criterios": res["criterios"]}
+
+
+def test_texto_aviso_resultado_final():
+    aviso_sem_ch = texto_aviso_resultado_final(None)
+    assert "Resolução CEPE-013/2022" in aviso_sem_ch
+    assert "não avaliada: carga horária não informada" in aviso_sem_ch
+
+    aviso_com_ch = texto_aviso_resultado_final(1200)
+    assert "Resolução CEPE-013/2022" in aviso_com_ch
+    assert "1200 h/a" in aviso_com_ch
+    assert "não avaliada" not in aviso_com_ch

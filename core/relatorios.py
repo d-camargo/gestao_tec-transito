@@ -43,6 +43,7 @@ from reportlab.platypus import (
 from reportlab.platypus.tableofcontents import TableOfContents
 
 from .disciplinas import disciplinas_stem
+from .resultado_final import texto_aviso_resultado_final
 
 
 # --------------------------------
@@ -2625,22 +2626,7 @@ def criar_relatorio_pdf(
             leading=12,
             textColor=colors.HexColor('#8a6d00'),
         )
-        if ch_anual is not None:
-            freq_aviso = f"avaliada com carga horária informada de {ch_anual} h/a"
-        else:
-            freq_aviso = "<b>não avaliada: carga horária não informada</b>"
-        texto_aviso_rf = (
-            "Quadro de acompanhamento calculado a partir do mapa final do SIGAA. "
-            "Não substitui o resultado oficial (SIGAA/conselho de classe). "
-            "Critérios das Normas Acadêmicas da EPTNM do CEFET-MG (Resolução CEPE-013/2022): "
-            "aprovação com nota anual ≥ 60 em cada disciplina e frequência ≥ 75% da carga "
-            "horária total efetivamente ministrada (Art. 58); reprovação direta, sem direito "
-            "à recuperação, com nota anual &lt; 40 em mais de 2 disciplinas (Art. 61, II), "
-            "&lt; 60 em mais de 4 disciplinas (Art. 61, I) ou frequência &lt; 75% (Art. 61, III); "
-            "recuperação nas disciplinas com nota &lt; 60, no máximo 4 (Art. 59, parágrafo único). "
-            f"Frequência {freq_aviso}. "
-            "Disciplinas sem nota lançada não entram nas contagens."
-        )
+        texto_aviso_rf = texto_aviso_resultado_final(ch_anual)
         tabela_aviso_rf = Table([[Paragraph(texto_aviso_rf, style_aviso_rf)]], colWidths=[16 * cm])
         tabela_aviso_rf.setStyle(TableStyle([
             ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#fcf8e3')),

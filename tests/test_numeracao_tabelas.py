@@ -18,6 +18,7 @@ from reportlab.platypus import Table, TableStyle
 
 from core.relatorios import COR_CABECALHO_TABELA, legenda_tabela
 from tests.test_cabecalho_tabelas import (
+    _gerar_pdf_aluno_com_resultado_final,
     _gerar_pdf_aluno_tres_bimestres,
     _gerar_pdf_aluno_um_bimestre,
     _gerar_pdf_tres_bimestres,
@@ -119,3 +120,13 @@ def test_numeracao_tabelas_relatorio_aluno(monkeypatch):
     assert n_3 > 0
     assert nums_3 == list(range(1, n_3 + 1))
     assert n_3 == qtd_cab_3
+
+    # 3 bimestres com faltas + resultado_final_aluno
+    buf_rf, qtd_cab_rf = _interceptar_e_gerar(_gerar_pdf_aluno_com_resultado_final, monkeypatch)
+    nums_rf = _extrair_numeros_tabelas(buf_rf)
+    n_rf = len(nums_rf)
+
+    assert n_rf > 0
+    assert nums_rf == list(range(1, n_rf + 1))
+    assert n_rf == qtd_cab_rf
+    assert n_rf > n_3

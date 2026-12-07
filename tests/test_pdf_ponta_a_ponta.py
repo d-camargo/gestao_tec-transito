@@ -19,13 +19,17 @@ from core.manipulacao import (
     separar_mapa_final,
     validar_mapa_final,
 )
+from core.relatorio_aluno import (
+    comparar_aluno_turma,
+    criar_relatorio_aluno_pdf,
+)
 from core.relatorios import (
     calcular_estatisticas,
     calcular_estatisticas_multibimestre,
     criar_relatorio_pdf,
     gerar_todos_graficos,
 )
-from core.resultado_final import calcular_resultado_final
+from core.resultado_final import calcular_resultado_final, resultado_final_do_aluno
 from tests.conftest import mapa_final_sintetico, mapa_sintetico
 
 DISCIPLINAS = {
@@ -216,6 +220,181 @@ class TestPdfBimestralComMapaFinal(unittest.TestCase):
         self.assertNotIn('Análise Multibimestral', texto)
         for secao in SECOES_REMOVIDAS:
             self.assertNotIn(secao, texto)
+
+    def test_pipeline_bimestral_mais_mapa_final_inclui_secao_no_pdf_aluno(self):
+        df_b1 = mapa_sintetico(
+            curso="TÉCNICO EM TRÂNSITO",
+            bimestre=1,
+            turma="TRA.1A",
+        )
+        df_final = mapa_final_sintetico(
+            curso="TÉCNICO EM TRÂNSITO",
+            turma="TRA.1A",
+        )
+
+        bimestrais, finais = separar_mapa_final([df_final, df_b1])
+        self.assertEqual(len(bimestrais), 1)
+        self.assertEqual(len(finais), 1)
+
+        conjuntos = processar_multiplos_bimestres(bimestrais)
+        conjunto_final = processar_mapa_final(finais[0])
+        validar_mapa_final(conjunto_final, conjuntos)
+
+        df_n_final, df_f_final, disc_final, _meta_final = conjunto_final
+        resultado_final = calcular_resultado_final(
+            df_n_final, df_f_final, disc_final, ch_anual=None
+        )
+        rf_aluno = resultado_final_do_aluno(resultado_final, "20260000002")
+        self.assertTrue(rf_aluno["encontrado"])
+
+        df_n, df_f, disc, meta = conjuntos[-1]
+        nome_curso = meta.get('curso_amigavel') or meta.get('curso') or 'Trânsito'
+        stats = calcular_estatisticas(df_n, disc, df_faltas=df_f, metadados=meta)
+        comp = comparar_aluno_turma(df_n, df_f, disc, stats, "20260000002")
+        buf = criar_relatorio_aluno_pdf(
+            nome_curso,
+            comp,
+            stats,
+            resultado_final_aluno=rf_aluno,
+        )
+
+        conteudo = buf.getvalue()
+        self.assertIsNotNone(conteudo)
+        self.assertGreater(len(conteudo), 1000)
+
+        fitz = pytest.importorskip('fitz')
+        doc = fitz.open(stream=conteudo, filetype='pdf')
+        try:
+            texto = '\n'.join(pagina.get_text() for pagina in doc)
+        finally:
+            doc.close()
+
+        self.assertIn('Resultado Final do Ano', texto)
+        self.assertIn('Resolução CEPE-013/2022', texto)
+
+    def test_pipeline_lote_dois_alunos_com_mapa_final(self):
+        disciplinas_bim = {
+            "MAT": "Matemática I",
+            "POR": "Língua Portuguesa I",
+            "TRA01": "Legislação de Trânsito",
+        }
+        disciplinas_fin = {
+            "1MAT.006": "MATEMÁTICA - 1ª SÉRIE",
+            "1TLP1.INT": "LÍNGUA PORTUGUESA - 1ª SÉRIE",
+            "1TT.009": "PLANEJAMENTO DE TRANSPORTES",
+        }
+        df_b1 = mapa_sintetico(
+            curso="TÉCNICO EM TRÂNSITO",
+            bimestre=1,
+            turma="TRA.1A",
+            disciplinas=disciplinas_bim,
+            alunos=[
+                (
+                    "20260000001",
+                    "Ana Silva",
+                    {"MAT": 17.0, "POR": 16.0, "TRA01": 18.0},
+                    {"MAT": 1, "POR": 0, "TRA01": 1},
+                ),
+                (
+                    "20260000002",
+                    "Bruno Costa",
+                    {"MAT": 10.0, "POR": 13.0, "TRA01": 14.0},
+                    {"MAT": 3, "POR": 2, "TRA01": 1},
+                ),
+            ],
+        )
+        df_final = mapa_final_sintetico(
+            curso="TÉCNICO EM TRÂNSITO",
+            turma="TRA.1A",
+            disciplinas=disciplinas_fin,
+            alunos=[
+                (
+                    "20260000001",
+                    "Ana Silva",
+                    {"1MAT.006": 78.0, "1TLP1.INT": 82.0, "1TT.009": 86.0},
+                    {"1MAT.006": 4, "1TLP1.INT": 6, "1TT.009": 2},
+                ),
+                (
+                    "20260000002",
+                    "Bruno Costa",
+                    {"1MAT.006": 52.0, "1TLP1.INT": 68.0, "1TT.009": 71.0},
+                    {"1MAT.006": 10, "1TLP1.INT": 8, "1TT.009": 6},
+                ),
+            ],
+        )
+
+        bimestrais, finais = separar_mapa_final([df_final, df_b1])
+        self.assertEqual(len(bimestrais), 1)
+        self.assertEqual(len(finais), 1)
+
+        conjuntos = processar_multiplos_bimestres(bimestrais)
+        conjunto_final = processar_mapa_final(finais[0])
+        validar_mapa_final(conjunto_final, conjuntos)
+
+        df_n_final, df_f_final, disc_final, _meta_final = conjunto_final
+        resultado_final = calcular_resultado_final(
+            df_n_final, df_f_final, disc_final, ch_anual=None
+        )
+
+        df_n, df_f, disc, meta = conjuntos[-1]
+        nome_curso = meta.get('curso_amigavel') or meta.get('curso') or 'Trânsito'
+        stats = calcular_estatisticas(df_n, disc, df_faltas=df_f, metadados=meta)
+
+        buffers = {}
+        for mat in ["20260000001", "20260000002"]:
+            rf_aluno = resultado_final_do_aluno(resultado_final, mat)
+            self.assertTrue(rf_aluno["encontrado"])
+            comp = comparar_aluno_turma(df_n, df_f, disc, stats, mat)
+            buf = criar_relatorio_aluno_pdf(
+                nome_curso,
+                comp,
+                stats,
+                resultado_final_aluno=rf_aluno,
+            )
+            conteudo = buf.getvalue()
+            self.assertIsNotNone(conteudo)
+            self.assertGreater(len(conteudo), 1000)
+            buffers[mat] = conteudo
+
+        self.assertNotEqual(buffers["20260000001"], buffers["20260000002"])
+
+        fitz = pytest.importorskip('fitz')
+        textos = {}
+        for mat, conteudo in buffers.items():
+            doc = fitz.open(stream=conteudo, filetype="pdf")
+            try:
+                # Normaliza espaços: colunas estreitas quebram frases em várias linhas.
+                textos[mat] = ' '.join('\n'.join(pagina.get_text() for pagina in doc).split())
+            finally:
+                doc.close()
+
+        texto_ana = textos["20260000001"]
+        texto_bruno = textos["20260000002"]
+
+        self.assertIn("Ana Silva", texto_ana)
+        self.assertIn("20260000001", texto_ana)
+        self.assertNotIn("Bruno Costa", texto_ana)
+        self.assertNotIn("20260000002", texto_ana)
+
+        self.assertIn("Bruno Costa", texto_bruno)
+        self.assertIn("20260000002", texto_bruno)
+        self.assertNotIn("Ana Silva", texto_bruno)
+        self.assertNotIn("20260000001", texto_bruno)
+
+        self.assertIn("Resultado Final do Ano", texto_ana)
+        trecho_rf_ana = texto_ana[texto_ana.index("Resultado Final do Ano"):]
+        self.assertIn("Resolução CEPE-013/2022", trecho_rf_ana)
+        self.assertIn("Aprovado", trecho_rf_ana)
+        self.assertIn("Nenhuma disciplina com nota anual abaixo de 60", trecho_rf_ana)
+        self.assertNotIn("Direito à recuperação", trecho_rf_ana)
+
+        self.assertIn("Resultado Final do Ano", texto_bruno)
+        trecho_rf_bruno = texto_bruno[texto_bruno.index("Resultado Final do Ano"):]
+        self.assertIn("Resolução CEPE-013/2022", trecho_rf_bruno)
+        self.assertIn("Direito à recuperação", trecho_rf_bruno)
+        self.assertIn("52,0", trecho_rf_bruno)
+        self.assertIn("8,0", trecho_rf_bruno)
+        self.assertNotIn("Nenhuma disciplina com nota anual abaixo de 60", trecho_rf_bruno)
 
 
 if __name__ == "__main__":

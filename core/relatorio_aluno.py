@@ -14,6 +14,7 @@ Contratos e regras:
 from datetime import datetime
 import io
 from typing import Any
+from xml.sax.saxutils import escape as _escape_xml
 
 from babel.dates import format_date
 import matplotlib
@@ -41,6 +42,13 @@ from core.relatorios import (
     calcular_estatisticas,
     get_simplified_name,
     legenda_tabela,
+)
+from core.resultado_final import (
+    SITUACAO_RECUPERACAO,
+    SITUACAO_REPROVADO_INFREQUENCIA,
+    SITUACAO_REPROVADO_NOTA_40,
+    SITUACAO_REPROVADO_NOTA_60,
+    texto_aviso_resultado_final,
 )
 
 QUADRANTES = {
@@ -977,17 +985,19 @@ def criar_relatorio_aluno_pdf(
     estat: dict,
     evolucao: pd.DataFrame | None = None,
     logo_path: str | None = None,
+    resultado_final_aluno: dict | None = None,
 ) -> io.BytesIO:
     """Gera o relatório individual em PDF comparando o aluno com a turma.
 
-    Estrutura segundo D3, D5 e E8:
+    Estrutura segundo D3, D5, E8 e E4:
     1. Capa enxuta / cabeçalho de texto com metadados do aluno e curso.
     2. Resumo com média aluno x média turma, posição na turma e disciplinas < limiar.
     3. Tabela por disciplina com notas, médias, medianas, diferenças e faltas opcionais.
     4. Gráfico de barras agrupadas aluno x turma com linha do limiar.
     5. Seção de Matemática, Física e Química (STEM) com tabela e dispersões (E8).
     6. Seção de evolução multibimestral (se evolucao não for None).
-    7. Nota de rodapé de privacidade.
+    7. Seção "Resultado Final do Ano" (se resultado_final_aluno não for None).
+    8. Nota de rodapé de privacidade.
     """
     buffer = io.BytesIO()
     largura, altura = A4
@@ -1460,7 +1470,183 @@ def criar_relatorio_aluno_pdf(
             ])
         story.append(KeepTogether(itens_evo))
 
-    # 6. Nota de privacidade
+    # 7. Resultado Final do Ano (apenas se fornecido)
+    if resultado_final_aluno is not None:
+        criterios_rf = resultado_final_aluno.get('criterios') or {}
+        ch_anual_rf = criterios_rf.get('ch_anual')
+        limite_faltas_rf = criterios_rf.get('limite_faltas')
+
+        style_aviso_rf = ParagraphStyle(
+            name='AvisoResultadoFinalAluno',
+            parent=style_celula,
+            fontSize=8.5,
+            leading=11.5,
+            textColor=colors.HexColor('#8a6d00'),
+        )
+        texto_aviso_rf = texto_aviso_resultado_final(ch_anual_rf)
+        tabela_aviso_rf = Table([[Paragraph(texto_aviso_rf, style_aviso_rf)]], colWidths=[16 * cm])
+        tabela_aviso_rf.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#fcf8e3')),
+            ('BOX', (0, 0), (-1, -1), 0.5, colors.HexColor('#faf2cc')),
+            ('TOPPADDING', (0, 0), (-1, -1), 6),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
+            ('LEFTPADDING', (0, 0), (-1, -1), 8),
+            ('RIGHTPADDING', (0, 0), (-1, -1), 8),
+        ]))
+
+        itens_rf = [
+            Spacer(1, 0.25 * cm),
+            Paragraph("Resultado Final do Ano", style_h2),
+            Paragraph(
+                "Situação final do aluno calculada a partir do mapa final do SIGAA "
+                "(Nota Anual — 1+2+3+4B, escala de 0 a 100), segundo as Normas "
+                "Acadêmicas da EPTNM do CEFET-MG (Resolução CEPE-013/2022, "
+                "Arts. 58, 59 e 61).",
+                style_corpo,
+            ),
+            Spacer(1, 0.15 * cm),
+            tabela_aviso_rf,
+        ]
+
+        if not resultado_final_aluno.get('encontrado'):
+            story.append(KeepTogether(itens_rf + [
+                Spacer(1, 0.2 * cm),
+                Paragraph("O aluno não consta no mapa final enviado.", style_corpo),
+            ]))
+        else:
+            situacao_rf = resultado_final_aluno.get('situacao', '')
+            rotulo_rf = str(resultado_final_aluno.get('rotulo', situacao_rf))
+            fundamento_rf = str(resultado_final_aluno.get('fundamento', ''))
+            media_rf = resultado_final_aluno.get('media_final')
+            n_ab60_rf = int(resultado_final_aluno.get('n_abaixo_60', 0))
+            n_ab40_rf = int(resultado_final_aluno.get('n_abaixo_40', 0))
+            n_sem_rf = int(resultado_final_aluno.get('n_sem_nota', 0))
+            faltas_rf = int(resultado_final_aluno.get('total_faltas', 0))
+            freq_rf = resultado_final_aluno.get('frequencia')
+
+            rotulo_tabela_rf = _escape_xml(rotulo_rf)
+            if situacao_rf == SITUACAO_RECUPERACAO:
+                rotulo_tabela_rf += f" ({n_ab60_rf} disciplina(s))"
+
+            media_rf_txt = _fmt_num(media_rf, 1) if pd.notna(media_rf) else "—"
+            if freq_rf is not None and pd.notna(freq_rf):
+                freq_rf_txt = _fmt_num(float(freq_rf) * 100.0, 1) + "%"
+            else:
+                freq_rf_txt = "não avaliada"
+
+            cab_sit_rf = [
+                Paragraph("<b>Situação</b>", style_cab_branco),
+                Paragraph("<b>Fundamento</b>", style_cab_branco),
+                Paragraph("<b>Média anual</b>", style_cab_branco),
+                Paragraph("<b>Disciplinas &lt; 60</b>", style_cab_branco),
+                Paragraph("<b>Disciplinas &lt; 40</b>", style_cab_branco),
+                Paragraph("<b>Total de faltas</b>", style_cab_branco),
+                Paragraph("<b>Frequência</b>", style_cab_branco),
+            ]
+            linha_sit_rf = [
+                Paragraph(f"<b>{rotulo_tabela_rf}</b>", style_celula),
+                Paragraph(_escape_xml(fundamento_rf), style_celula),
+                Paragraph(media_rf_txt, style_celula_centro),
+                Paragraph(str(n_ab60_rf), style_celula_centro),
+                Paragraph(str(n_ab40_rf), style_celula_centro),
+                Paragraph(str(faltas_rf), style_celula_centro),
+                Paragraph(freq_rf_txt, style_celula_centro),
+            ]
+            tabela_sit_rf = Table(
+                [cab_sit_rf, linha_sit_rf],
+                colWidths=[3.1 * cm, 4.5 * cm, 1.7 * cm, 1.7 * cm, 1.7 * cm, 1.7 * cm, 1.6 * cm],
+                repeatRows=1,
+            )
+            tabela_sit_rf.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, 0), COR_CABECALHO_TABELA),
+                ('TEXTCOLOR', (0, 0), (-1, 0), COR_TEXTO_CABECALHO_TABELA),
+                ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+                ('TOPPADDING', (0, 0), (-1, -1), 4),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+            ]))
+
+            story.append(KeepTogether(itens_rf + [
+                Spacer(1, 0.2 * cm),
+                legenda("Situação final do aluno no ano"),
+                tabela_sit_rf,
+            ]))
+
+            if ch_anual_rf is None:
+                story.append(Paragraph(
+                    "Reprovação por infrequência (Art. 61, III) não avaliada: "
+                    "carga horária não informada.",
+                    style_nota,
+                ))
+            else:
+                story.append(Paragraph(
+                    f"Limite de faltas: {limite_faltas_rf} (25% de {ch_anual_rf} h/a).",
+                    style_nota,
+                ))
+            if situacao_rf in (
+                SITUACAO_REPROVADO_INFREQUENCIA,
+                SITUACAO_REPROVADO_NOTA_40,
+                SITUACAO_REPROVADO_NOTA_60,
+            ):
+                story.append(Paragraph(
+                    "Reprovação direta: sem direito à recuperação (Art. 61).",
+                    style_nota,
+                ))
+
+            df_ab60 = resultado_final_aluno.get('disciplinas_abaixo_60')
+            if df_ab60 is not None and not df_ab60.empty:
+                story.append(Spacer(1, 0.2 * cm))
+                cab_ab60 = [
+                    Paragraph("<b>Disciplina</b>", style_cab_branco),
+                    Paragraph("<b>Nota anual</b>", style_cab_branco),
+                    Paragraph("<b>Pontos que faltam para 60</b>", style_cab_branco),
+                    Paragraph("<b>Abaixo de 40</b>", style_cab_branco),
+                ]
+                linhas_ab60 = [cab_ab60]
+                for _, row in df_ab60.iterrows():
+                    nome_disc_rf = str(row['disciplina']).strip().title()
+                    nota_txt = _fmt_num(row.get('nota'), 1)
+                    faltam_txt = _fmt_num(row.get('pontos_faltantes'), 1)
+                    abaixo_40 = bool(row.get('abaixo_40', False))
+
+                    linhas_ab60.append([
+                        Paragraph(_escape_xml(nome_disc_rf), style_celula),
+                        Paragraph(nota_txt, style_celula_centro),
+                        Paragraph(faltam_txt, style_celula_centro),
+                        Paragraph("Sim" if abaixo_40 else "—", style_celula_centro),
+                    ])
+
+                tabela_ab60 = Table(
+                    linhas_ab60,
+                    colWidths=[7.4 * cm, 2.8 * cm, 3.0 * cm, 2.8 * cm],
+                    repeatRows=1,
+                )
+                tabela_ab60.setStyle(TableStyle([
+                    ('BACKGROUND', (0, 0), (-1, 0), COR_CABECALHO_TABELA),
+                    ('TEXTCOLOR', (0, 0), (-1, 0), COR_TEXTO_CABECALHO_TABELA),
+                    ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                    ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                    ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+                    ('TOPPADDING', (0, 0), (-1, -1), 3),
+                    ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
+                ]))
+                story.append(legenda("Disciplinas com nota anual abaixo de 60"))
+                story.append(tabela_ab60)
+            else:
+                story.append(Spacer(1, 0.15 * cm))
+                story.append(
+                    Paragraph("Nenhuma disciplina com nota anual abaixo de 60.", style_corpo)
+                )
+
+            if n_sem_rf > 0:
+                story.append(Paragraph(
+                    f"{n_sem_rf} disciplina(s) sem nota anual lançada no mapa final "
+                    "(não entram nas contagens).",
+                    style_nota,
+                ))
+
+    # 8. Nota de privacidade
     story.append(Spacer(1, 0.4 * cm))
     story.append(Paragraph(
         "<b>Nota de privacidade:</b> Os dados da turma são agregados; nenhum outro aluno é identificado neste relatório.",

@@ -12,6 +12,7 @@ Verifica:
     o de 3 bimestres registra mais tabelas com cabeçalho que o de 1 bimestre.
 """
 
+import pandas as pd
 from reportlab.platypus import Paragraph, Table, TableStyle
 
 from core.relatorio_aluno import (
@@ -26,6 +27,10 @@ from core.relatorios import (
     calcular_estatisticas_multibimestre,
     criar_relatorio_pdf,
     gerar_todos_graficos,
+)
+from core.resultado_final import (
+    calcular_resultado_final,
+    resultado_final_do_aluno,
 )
 from tests.test_pdf_ponta_a_ponta import _turma
 from tests.test_relatorio_aluno import (
@@ -77,6 +82,44 @@ def _gerar_pdf_aluno_tres_bimestres():
     comp = comparar_aluno_turma(df_notas, df_faltas, disc_dict, estat, '2026001')
     evo = evolucao_aluno_turma(grupo, '2026001')
     return criar_relatorio_aluno_pdf('Trânsito', comp, estat, evolucao=evo)
+
+
+def _gerar_pdf_aluno_com_resultado_final():
+    """Gera o relatório individual do aluno em 3 bimestres com resultado final (recuperação)."""
+    grupo = _turma_sintetica_tres_bimestres(com_faltas=True)
+    df_notas, df_faltas, disc_dict, meta = grupo[-1]
+    estat = calcular_estatisticas(df_notas, disc_dict, df_faltas=df_faltas, metadados=meta)
+    comp = comparar_aluno_turma(df_notas, df_faltas, disc_dict, estat, '2026002')
+    evo = evolucao_aluno_turma(grupo, '2026002')
+
+    disc_finais = {
+        'MAT': 'MATEMÁTICA - 2ª SÉRIE',
+        'FIS': 'FÍSICA - 2ª SÉRIE',
+        'QUI': 'QUÍMICA - 2ª SÉRIE',
+    }
+    df_notas_rf = pd.DataFrame({
+        'matricula': ['2026001', '2026002'],
+        'nome': ['Ana', 'Beto'],
+        'MAT': [80.0, 52.0],
+        'FIS': [75.0, 38.0],
+        'QUI': [82.0, 70.0],
+    })
+    df_faltas_rf = pd.DataFrame({
+        'matricula': ['2026001', '2026002'],
+        'nome': ['Ana', 'Beto'],
+        'MAT': [2, 6],
+        'FIS': [1, 4],
+        'QUI': [0, 2],
+    })
+    rf = calcular_resultado_final(df_notas_rf, df_faltas_rf, disc_finais, ch_anual=100)
+    rf_beto = resultado_final_do_aluno(rf, '2026002')
+    return criar_relatorio_aluno_pdf(
+        'Trânsito',
+        comp,
+        estat,
+        evolucao=evo,
+        resultado_final_aluno=rf_beto,
+    )
 
 
 def _verificar_comandos_tabelas(lista_comandos_tabelas):
@@ -194,10 +237,20 @@ def test_cabecalho_tabelas_relatorio_aluno(monkeypatch):
     tabelas_3_bim = list(comandos_interceptados)
     qtd_cabecalhos_3 = _verificar_comandos_tabelas(tabelas_3_bim)
 
-    # Exige >= 1 tabela com cabeçalho por cenário
+    # Cenário 3: 3 bimestres com faltas + resultado_final_aluno
+    comandos_interceptados.clear()
+    _gerar_pdf_aluno_com_resultado_final()
+    tabelas_rf = list(comandos_interceptados)
+    qtd_cabecalhos_rf = _verificar_comandos_tabelas(tabelas_rf)
+
+    # Exige >= 1 tabela com cabeçalho por cenário e mais tabelas quando há resultado final
     assert qtd_cabecalhos_1 >= 1, (
         f"Relatório do aluno em 1 bimestre não registrou nenhuma tabela com cabeçalho (total={qtd_cabecalhos_1})"
     )
     assert qtd_cabecalhos_3 >= 1, (
         f"Relatório do aluno em 3 bimestres não registrou nenhuma tabela com cabeçalho (total={qtd_cabecalhos_3})"
+    )
+    assert qtd_cabecalhos_rf > qtd_cabecalhos_3, (
+        f"Relatório do aluno com resultado final ({qtd_cabecalhos_rf}) deveria registrar mais tabelas "
+        f"com cabeçalho do que o de 3 bimestres sem resultado final ({qtd_cabecalhos_3})"
     )

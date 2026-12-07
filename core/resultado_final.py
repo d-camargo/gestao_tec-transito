@@ -47,6 +47,33 @@ SITUACAO_RECUPERACAO = "Recuperação"
 SITUACAO_SEM_NOTAS = "Sem notas lançadas"
 SITUACAO_APROVADO = "Aprovado"
 
+ROTULOS_SITUACAO = {
+    SITUACAO_APROVADO: (
+        "Aprovado",
+        "Art. 58: nota anual ≥ 60 em todas as disciplinas com nota",
+    ),
+    SITUACAO_RECUPERACAO: (
+        "Direito à recuperação",
+        "Art. 59, parágrafo único: recuperação nas disciplinas com nota anual < 60, no máximo 4",
+    ),
+    SITUACAO_REPROVADO_INFREQUENCIA: (
+        "Reprovado direto — infrequência",
+        "Art. 61, III: frequência global < 75% da carga horária informada",
+    ),
+    SITUACAO_REPROVADO_NOTA_40: (
+        "Reprovado direto — nota",
+        "Art. 61, II: nota anual < 40 em mais de 2 disciplinas",
+    ),
+    SITUACAO_REPROVADO_NOTA_60: (
+        "Reprovado direto — nota",
+        "Art. 61, I: nota anual < 60 em mais de 4 disciplinas",
+    ),
+    SITUACAO_SEM_NOTAS: (
+        "Sem notas lançadas",
+        "Nenhuma nota anual lançada no mapa final",
+    ),
+}
+
 _COLUNAS_POR_ALUNO = [
     "matricula",
     "nome",
@@ -67,6 +94,16 @@ _COLUNAS_RECUPERACAO = [
     "disciplina",
     "nota",
     "pontos_faltantes",
+]
+
+_COLUNAS_ABAIXO_60 = _COLUNAS_RECUPERACAO + ["abaixo_40"]
+
+_COLUNAS_ABAIXO_60_ALUNO = [
+    "codigo",
+    "disciplina",
+    "nota",
+    "pontos_faltantes",
+    "abaixo_40",
 ]
 
 _COLUNAS_POR_DISCIPLINA = [
@@ -168,8 +205,8 @@ def calcular_resultado_final(df_notas, df_faltas, disciplinas_dict, ch_anual=Non
             (h/a), opcional. Valores ``<= 0`` equivalem a ``None``.
 
     Retorna:
-        dict com as chaves ``criterios``, ``por_aluno``, ``recuperacao``,
-        ``reprovacoes_diretas``, ``por_disciplina`` e ``quadro``.
+        dict com as chaves ``criterios``, ``por_aluno``, ``disciplinas_abaixo_60``,
+        ``recuperacao``, ``reprovacoes_diretas``, ``por_disciplina`` e ``quadro``.
     """
     ch_valida = _normalizar_ch_anual(ch_anual)
     limite_faltas = (
@@ -205,7 +242,7 @@ def calcular_resultado_final(df_notas, df_faltas, disciplinas_dict, ch_anual=Non
     faltas_por_mat, faltas_posicional = _mapa_total_faltas(df_faltas, cols_faltas)
 
     linhas_alunos = []
-    linhas_recuperacao = []
+    linhas_abaixo_60 = []
 
     for pos, idx in enumerate(df_notas.index):
         matricula = df_notas.at[idx, "matricula"]
@@ -274,20 +311,20 @@ def calcular_resultado_final(df_notas, df_faltas, disciplinas_dict, ch_anual=Non
             }
         )
 
-        if situacao == SITUACAO_RECUPERACAO:
-            for cod, nome_disc, nota_f in pendencias:
-                linhas_recuperacao.append(
-                    {
-                        "matricula": matricula,
-                        "nome": nome,
-                        "codigo": cod,
-                        "disciplina": nome_disc,
-                        "nota": nota_f,
-                        "pontos_faltantes": round(
-                            float(PONTOS_APROVACAO_ANUAL - nota_f), 6
-                        ),
-                    }
-                )
+        for cod, nome_disc, nota_f in pendencias:
+            linhas_abaixo_60.append(
+                {
+                    "matricula": matricula,
+                    "nome": nome,
+                    "codigo": cod,
+                    "disciplina": nome_disc,
+                    "nota": nota_f,
+                    "pontos_faltantes": round(
+                        float(PONTOS_APROVACAO_ANUAL - nota_f), 6
+                    ),
+                    "abaixo_40": bool(nota_f < PISO_RECUPERACAO_ANUAL),
+                }
+            )
 
     if linhas_alunos:
         por_aluno = (
@@ -298,10 +335,26 @@ def calcular_resultado_final(df_notas, df_faltas, disciplinas_dict, ch_anual=Non
     else:
         por_aluno = pd.DataFrame(columns=_COLUNAS_POR_ALUNO)
 
-    if linhas_recuperacao:
-        recuperacao = (
-            pd.DataFrame(linhas_recuperacao, columns=_COLUNAS_RECUPERACAO)
+    if linhas_abaixo_60:
+        disciplinas_abaixo_60 = (
+            pd.DataFrame(linhas_abaixo_60, columns=_COLUNAS_ABAIXO_60)
             .sort_values(by=["nome", "nota"], ascending=[True, True], kind="mergesort")
+            .reset_index(drop=True)
+        )
+    else:
+        disciplinas_abaixo_60 = pd.DataFrame(columns=_COLUNAS_ABAIXO_60)
+
+    if not disciplinas_abaixo_60.empty:
+        mats_recuperacao = set(
+            por_aluno.loc[
+                por_aluno["situacao"] == SITUACAO_RECUPERACAO, "matricula"
+            ].map(lambda m: str(m).strip())
+        )
+        mascara_rec = disciplinas_abaixo_60["matricula"].map(
+            lambda m: str(m).strip()
+        ).isin(mats_recuperacao)
+        recuperacao = (
+            disciplinas_abaixo_60.loc[mascara_rec, _COLUNAS_RECUPERACAO]
             .reset_index(drop=True)
         )
     else:
@@ -381,8 +434,91 @@ def calcular_resultado_final(df_notas, df_faltas, disciplinas_dict, ch_anual=Non
     return {
         "criterios": criterios,
         "por_aluno": por_aluno,
+        "disciplinas_abaixo_60": disciplinas_abaixo_60,
         "recuperacao": recuperacao,
         "reprovacoes_diretas": reprovacoes_diretas,
         "por_disciplina": por_disciplina,
         "quadro": quadro,
     }
+
+
+def resultado_final_do_aluno(resultado_final, matricula):
+    """Recorta o resultado final anual para um único aluno pela matrícula.
+
+    Compara matrículas por ``str(...).strip()``. Sempre devolve um dict com
+    ``encontrado`` (bool) e ``criterios``; quando o aluno consta em
+    ``por_aluno``, inclui situação, rótulo e fundamento normativo, contagens,
+    média, faltas, frequência e o DataFrame ``disciplinas_abaixo_60`` ordenado
+    por nota crescente.
+    """
+    criterios = resultado_final["criterios"]
+    por_aluno = resultado_final.get("por_aluno")
+    if matricula is None or por_aluno is None or por_aluno.empty:
+        return {"encontrado": False, "criterios": criterios}
+
+    chave = str(matricula).strip()
+    mascara_aluno = por_aluno["matricula"].map(lambda m: str(m).strip()) == chave
+    encontrados = por_aluno.loc[mascara_aluno]
+    if encontrados.empty:
+        return {"encontrado": False, "criterios": criterios}
+
+    linha = encontrados.iloc[0]
+    situacao = linha["situacao"]
+    rotulo, fundamento = ROTULOS_SITUACAO.get(situacao, (situacao, ""))
+
+    df_ab60 = resultado_final.get("disciplinas_abaixo_60")
+    if df_ab60 is not None and not df_ab60.empty:
+        mascara_disc = df_ab60["matricula"].map(lambda m: str(m).strip()) == chave
+        disc_aluno = (
+            df_ab60.loc[mascara_disc, _COLUNAS_ABAIXO_60_ALUNO]
+            .sort_values(by="nota", ascending=True, kind="mergesort")
+            .reset_index(drop=True)
+        )
+    else:
+        disc_aluno = pd.DataFrame(columns=_COLUNAS_ABAIXO_60_ALUNO)
+
+    media_val = linha["media_final"]
+    media_final = float(media_val) if pd.notna(media_val) else float("nan")
+    freq_val = linha["frequencia"]
+    frequencia = None if (freq_val is None or pd.isna(freq_val)) else float(freq_val)
+
+    return {
+        "encontrado": True,
+        "criterios": criterios,
+        "situacao": situacao,
+        "rotulo": rotulo,
+        "fundamento": fundamento,
+        "media_final": media_final,
+        "n_aprovado": int(linha["n_aprovado"]),
+        "n_abaixo_60": int(linha["n_abaixo_60"]),
+        "n_abaixo_40": int(linha["n_abaixo_40"]),
+        "n_sem_nota": int(linha["n_sem_nota"]),
+        "total_faltas": int(linha["total_faltas"]),
+        "frequencia": frequencia,
+        "disciplinas_abaixo_60": disc_aluno,
+    }
+
+
+def texto_aviso_resultado_final(ch_anual=None):
+    """Monta o texto da caixa de aviso normativa do Resultado Final do Ano.
+
+    Retorna texto pronto para ``Paragraph`` (com ``&lt;`` e ``<b>``), usado
+    tanto no relatório PDF da turma quanto no relatório individual do aluno.
+    """
+    ch_valida = _normalizar_ch_anual(ch_anual)
+    if ch_valida is not None:
+        freq_aviso = f"avaliada com carga horária informada de {ch_valida} h/a"
+    else:
+        freq_aviso = "<b>não avaliada: carga horária não informada</b>"
+    return (
+        "Quadro de acompanhamento calculado a partir do mapa final do SIGAA. "
+        "Não substitui o resultado oficial (SIGAA/conselho de classe). "
+        "Critérios das Normas Acadêmicas da EPTNM do CEFET-MG (Resolução CEPE-013/2022): "
+        "aprovação com nota anual ≥ 60 em cada disciplina e frequência ≥ 75% da carga "
+        "horária total efetivamente ministrada (Art. 58); reprovação direta, sem direito "
+        "à recuperação, com nota anual &lt; 40 em mais de 2 disciplinas (Art. 61, II), "
+        "&lt; 60 em mais de 4 disciplinas (Art. 61, I) ou frequência &lt; 75% (Art. 61, III); "
+        "recuperação nas disciplinas com nota &lt; 60, no máximo 4 (Art. 59, parágrafo único). "
+        f"Frequência {freq_aviso}. "
+        "Disciplinas sem nota lançada não entram nas contagens."
+    )

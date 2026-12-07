@@ -276,8 +276,10 @@ específico com a sua turma.
 
 - **Opcional na interface:** ativado por uma caixa de seleção (*checkbox*). Ao
   ser marcado, o app identifica todos os alunos presentes nos mapas enviados
-  (deduplicados por matrícula e ordenados por nome) para seleção pelo
-  coordenador.
+  (deduplicados por matrícula e ordenados por nome) e o coordenador escolhe
+  **um ou mais alunos** (até 20 por envio, por causa do limite de anexos do
+  e-mail), recebendo **um PDF por aluno** no mesmo e-mail, com matrícula e nome
+  no nome do arquivo.
 - **Acumulado multibimestre:** com 2 ou mais bimestres enviados, o
   aproveitamento acumulado em % considera apenas os bimestres com nota lançada
   para o aluno na disciplina (soma dos pontos obtidos ÷ soma da pontuação máxima
@@ -304,6 +306,13 @@ específico com a sua turma.
   - **Evolução ao longo dos bimestres:** com 2 ou mais bimestres enviados, o PDF
     inclui uma tabela e um gráfico de linha comparando o aproveitamento
     percentual do aluno com a média da turma (% da pontuação de cada bimestre).
+  - **Resultado final do ano (só com mapa final enviado):** situação final com o
+    fundamento da **Resolução CEPE-013/2022** (aprovado, direito à recuperação
+    ou reprovado direto por infrequência ou por nota, com o respectivo artigo),
+    tabela das disciplinas com `NA < 60` (nota anual e pontos que faltam),
+    faltas anuais e frequência global (calculada só com carga horária anual
+    informada — sem CH a infrequência não é avaliada) e aviso explícito quando o
+    aluno não consta no mapa final enviado.
 - **Privacidade e LGPD:** apenas o aluno escolhido é nomeado no documento.
   Todos os demais indicadores da turma são estritamente agregados (médias,
   medianas e totais), sem expor nomes ou dados de colegas. O documento traz
@@ -329,6 +338,9 @@ curso; no modo integrado **Trânsito + Estradas**, o mapa final precisa ser
 enviado em ambos os cursos) —, o relatório inclui o capítulo **Resultado Final
 do Ano** antes de *Análise e Comentários (IA)* (e acrescenta ao Glossário os
 termos *Nota Anual (NA)*, *Reprovação Direta* e *Possibilidade de Recuperação*).
+O mesmo cálculo alimenta também a seção de resultado final do relatório
+individual quando o coordenador solicita PDFs individuais junto com o mapa
+final.
 
 ### Critérios e fontes normativas
 

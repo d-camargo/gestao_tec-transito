@@ -19,7 +19,7 @@ import streamlit as st
 
 # Versão "humana" do app. Incremente ao publicar mudanças relevantes; o commit
 # do Git (mostrado ao lado) é o identificador exato do que está no ar.
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.4.0"
 
 from core import relatorios
 from core.email_sender import DOMINIO_INSTITUCIONAL, email_valido, enviar_relatorio
@@ -39,7 +39,7 @@ from core.relatorio_aluno import (
     evolucao_aluno_turma,
     listar_alunos,
 )
-from core.resultado_final import calcular_resultado_final
+from core.resultado_final import calcular_resultado_final, resultado_final_do_aluno
 from core.usage_tracker import registrar_uso
 
 st.set_page_config(
@@ -49,6 +49,7 @@ st.set_page_config(
 )
 
 LOGO_PATH = os.path.join(os.path.dirname(__file__), "assets", "logo_cefet.png")
+MAX_ALUNOS_INDIVIDUAIS = 20
 
 
 def _secret(nome, default=""):
@@ -61,8 +62,8 @@ def _secret(nome, default=""):
     return os.environ.get(nome, default)
 
 
-def _slug(texto):
-    return re.sub(r'\W+', '_', (texto or 'curso').strip().lower()).strip('_') or 'curso'
+def _slug(texto, default='curso'):
+    return re.sub(r'\W+', '_', (texto or '').strip().lower()).strip('_') or default
 
 
 @st.cache_data(show_spinner=False)
@@ -339,8 +340,9 @@ with st.expander("⏱️ Carga horária anual — opcional (usada com o Mapa Fin
         ch_anual_transito = None
         ch_anual_estradas = None
 
-gerar_aluno = st.checkbox("📄 Gerar também um relatório individual (aluno × turma)")
-matricula_aluno = None
+gerar_aluno = st.checkbox("📄 Gerar também relatório(s) individual(is) (aluno × turma)")
+matriculas_alunos = []
+nomes_alunos = {}
 if gerar_aluno and arquivos_ok:
     if eh_transito_estradas:
         todos_arquivos = (arquivo_transito or []) + (arquivo_estradas or [])
@@ -373,12 +375,16 @@ if gerar_aluno and arquivos_ok:
             f.seek(0)
 
     if alunos:
-        nomes_map = {mat: nome for mat, nome in alunos}
-        matricula_aluno = st.selectbox(
-            "Aluno",
+        nomes_alunos = {mat: nome for mat, nome in alunos}
+        matriculas_alunos = st.multiselect(
+            "Alunos",
             options=[mat for mat, _ in alunos],
-            format_func=lambda m: f"{nomes_map[m]} ({m})" if nomes_map.get(m) else str(m),
+            max_selections=MAX_ALUNOS_INDIVIDUAIS,
+            placeholder="Escolha um ou mais alunos",
+            format_func=lambda m: f"{nomes_alunos[m]} ({m})" if nomes_alunos.get(m) else str(m),
         )
+        if not matriculas_alunos:
+            st.caption("Nenhum aluno escolhido — só o(s) relatório(s) da turma será(ão) enviado(s).")
 
 enviar = st.button("📨 Gerar e enviar relatório por e-mail", type="primary")
 
@@ -435,7 +441,7 @@ def _gerar_pdf_para_conjunto(
     return nome_arquivo, pdf_buffer, nome_curso, estat
 
 
-def _gerar_pdf_aluno(grupo, conjunto_recente, estat, matricula):
+def _gerar_pdf_aluno(grupo, conjunto_recente, estat, matricula, resultado_final=None):
     """Gera (nome_arquivo, pdf_buffer) do relatório individual se a matrícula estiver no conjunto recente."""
     df_notas, df_faltas, disciplinas_dict, metadados = conjunto_recente
     if df_notas is None or df_notas.empty or 'matricula' not in df_notas.columns:
@@ -456,16 +462,32 @@ def _gerar_pdf_aluno(grupo, conjunto_recente, estat, matricula):
         return None
 
     evolucao = evolucao_aluno_turma(grupo, str_mat)
+    rf_aluno = (
+        resultado_final_do_aluno(resultado_final, str_mat)
+        if resultado_final is not None
+        else None
+    )
     logo = LOGO_PATH if os.path.exists(LOGO_PATH) else None
     pdf_buffer = criar_relatorio_aluno_pdf(
-        nome_curso, comp, estat_rel, evolucao=evolucao, logo_path=logo
+        nome_curso,
+        comp,
+        estat_rel,
+        evolucao=evolucao,
+        logo_path=logo,
+        resultado_final_aluno=rf_aluno,
     )
 
+    nome_aluno = (comp.get('aluno') or {}).get('nome') or ''
+    slug_nome = _slug(nome_aluno, default='')
+    nome_tag = f"_{slug_nome}" if slug_nome else ""
     bimestres_grupo = [c[3].get('bimestre_num') for c in grupo]
     bim = _fmt_bimestres(bimestres_grupo) if bimestres_grupo else (metadados.get('bimestre_num') or 'X')
     serie = metadados.get('serie')
     serie_tag = f"_{serie}aserie" if serie else ""
-    nome_arquivo = f"relatorio_aluno_{str_mat}_{_slug(nome_curso)}{serie_tag}_bim{bim}.pdf"
+    final_tag = "_final" if resultado_final is not None else ""
+    nome_arquivo = (
+        f"relatorio_aluno_{str_mat}{nome_tag}_{_slug(nome_curso)}{serie_tag}_bim{bim}{final_tag}.pdf"
+    )
     return nome_arquivo, pdf_buffer
 
 
@@ -532,7 +554,8 @@ def processar_e_enviar():
             anexos = []
             cursos = []
             bimestres_enviados = []
-            incluiu_relatorio_aluno = False
+            qtd_relatorios_alunos = 0
+            matriculas_geradas = set()
             incluiu_resultado_final = False
             for grupo, conjunto_final, ch_anual in grupos_processar:
                 # O relatório principal é gerado para o bimestre mais recente (o último do grupo ordenado)
@@ -560,14 +583,23 @@ def processar_e_enviar():
                 anexos.append((nome_arquivo, pdf_buffer))
                 cursos.append(nome_curso)
 
-                if matricula_aluno:
-                    res_aluno = _gerar_pdf_aluno(grupo, conjunto_recente, estat, matricula_aluno)
+                for mat in matriculas_alunos:
+                    res_aluno = _gerar_pdf_aluno(
+                        grupo,
+                        conjunto_recente,
+                        estat,
+                        mat,
+                        resultado_final=resultado_final,
+                    )
                     if res_aluno:
                         anexos.append(res_aluno)
-                        incluiu_relatorio_aluno = True
+                        qtd_relatorios_alunos += 1
+                        matriculas_geradas.add(str(mat).strip())
     except Exception as e:
         st.error(f"Erro ao gerar o(s) relatório(s): {e}")
         return
+
+    nao_gerados = [m for m in matriculas_alunos if str(m).strip() not in matriculas_geradas]
 
     # 3. Envia por e-mail
     try:
@@ -590,9 +622,22 @@ def processar_e_enviar():
 
     cursos_fmt = " e ".join(f"**{c}**" for c in cursos)
     msg_sucesso = f"✅ Relatório(s) — {cursos_fmt} — enviado(s) para **{email.strip()}**."
-    if incluiu_relatorio_aluno:
-        msg_sucesso += "\n\nO relatório individual do aluno selecionado também foi incluído."
+    if qtd_relatorios_alunos == 1:
+        msg_sucesso += "\n\n1 relatório individual de aluno também foi incluído."
+    elif qtd_relatorios_alunos > 1:
+        msg_sucesso += (
+            f"\n\n{qtd_relatorios_alunos} relatórios individuais de alunos também foram incluídos."
+        )
     st.success(msg_sucesso)
+    if nao_gerados:
+        rotulos = [
+            f"{nomes_alunos[m]} ({m})" if nomes_alunos.get(m) else str(m)
+            for m in nao_gerados
+        ]
+        st.warning(
+            f"Não foi possível gerar o relatório individual para {len(nao_gerados)} "
+            f"aluno(s) selecionado(s): {', '.join(rotulos)}."
+        )
     st.info("Verifique sua caixa de entrada (e a pasta de spam). "
             "Nenhum arquivo fica armazenado nesta página.")
 
